@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Indicadores, Maestros, Sesion } from '@shared/dominio';
 import { api, ErrorApi } from '../lib/api';
 import { hora } from '../ui';
+import { vocabulario } from '../lib/vocabulario';
 
 const hoy = () => new Date().toLocaleDateString('en-CA');
 const n = (v: number | null, dec = 1) =>
@@ -70,10 +71,17 @@ export function Tablero(props: { sesion: Sesion; maestros: Maestros }) {
   const puedeExportar = props.sesion.usuario.rol !== 'lider_corte';
   const nombreSede = (id: string) => props.maestros.sedes.find((s) => s.id === id)?.nombre ?? id;
 
+  const voc = vocabulario(props.maestros, sede);
+  const nulo = (v: number | null, unidad: string, dec = 1) => (v === null ? null : `${n(v, dec)}${unidad}`);
+  const maxCiclo = Math.max(
+    1,
+    ...(datos?.por_bloque ?? []).flatMap((b) => [b.ciclo_promedio_min ?? 0, b.ciclo_estandar_min ?? 0]),
+  );
+
   return (
     <main className="contenedor ancho pila">
       <div className="fila entre">
-        <h1>Tablero de transporte · {nombreSede(sede)}</h1>
+        <h1>Tablero · {nombreSede(sede)}</h1>
         <div className="fila">
           {global && (
             <select value={sede} onChange={(e) => setSede(e.target.value)} aria-label="Sede">
@@ -104,24 +112,21 @@ export function Tablero(props: { sesion: Sesion; maestros: Maestros }) {
         <>
           <section className="kpis" aria-label="Indicadores del día">
             <Kpi
-              titulo="Viajes entregados"
+              destacado
+              titulo="Viajes entregados hoy"
               valor={String(datos.viajes_entregados)}
-              meta={`${datos.viajes_incompletos} sin llegada a poscosecha`}
-            />
-            <Kpi
-              titulo="Viajes por transportador"
-              valor={n(datos.viajes_por_transportador)}
-              meta={`${datos.transportadores_activos} transportadores activos`}
+              meta={`${n(datos.viajes_por_transportador)} por ${voc.persona} · ${datos.transportadores_activos} ${voc.personas} activos${datos.viajes_incompletos ? ` · ${datos.viajes_incompletos} sin llegada a poscosecha` : ''}`}
             />
             <Kpi
               titulo="Ciclo promedio"
-              valor={`${n(datos.ciclo_promedio_min, 0)} min`}
+              valor={nulo(datos.ciclo_promedio_min, ' min', 0)}
               meta={`Estándar ${n(datos.ciclo_estandar_promedio_min, 0)} min`}
               estado={
                 datos.ciclo_promedio_min !== null && datos.ciclo_estandar_promedio_min !== null
                   ? datos.ciclo_promedio_min <= datos.ciclo_estandar_promedio_min * 1.15
                   : null
               }
+              textoEstado={['Dentro del estándar', 'Más de 15 % sobre el estándar']}
             />
             {datos.pct_espera_bloque !== null ? (
               <Kpi
@@ -129,74 +134,102 @@ export function Tablero(props: { sesion: Sesion; maestros: Maestros }) {
                 valor={pct(datos.pct_espera_bloque)}
                 meta={`Meta ≤ ${pct(META_ESPERA)} del turno · ${n(datos.espera_bloque_promedio_min)} min/viaje`}
                 estado={datos.pct_espera_bloque <= META_ESPERA}
+                textoEstado={['En meta', 'Sobre la meta']}
               />
             ) : (
               <Kpi
                 titulo="Espera en bloque"
-                valor={`${n(datos.espera_bloque_promedio_min)} min`}
-                meta="Por viaje: llegada → salida, menos el cargue estándar"
+                valor={nulo(datos.espera_bloque_promedio_min, ' min')}
+                meta="Por viaje, después del cargue estándar"
               />
             )}
             <Kpi
               titulo="Respuesta al llamado"
-              valor={`${n(datos.respuesta_llamado_promedio_min, 0)} min`}
-              meta="Llamado → llegada al bloque"
+              valor={nulo(datos.respuesta_llamado_promedio_min, ' min', 0)}
+              meta="Del llamado a la llegada al bloque"
+              vacio="Aún sin llamados atendidos"
             />
             <Kpi
               titulo="Espera en descargue"
-              valor={`${n(datos.espera_descargue_promedio_min)} min`}
+              valor={nulo(datos.espera_descargue_promedio_min, ' min')}
               meta="Sobre el estándar, por viaje"
+              vacio="Se mide cuando registran el fin del descargue"
             />
             <Kpi
-              titulo="Baldes anotados / recibidos"
+              compacto
+              titulo="Baldes anotados / leídos"
               valor={`${datos.baldes_anotados} / ${datos.baldes_recibidos}`}
-              meta={`${datos.lecturas_sin_emparejar} lecturas sin emparejar`}
+              meta={
+                datos.baldes_anotados === datos.baldes_recibidos
+                  ? `${datos.lecturas_sin_emparejar} lecturas sin viaje`
+                  : `Diferencia de ${Math.abs(datos.baldes_anotados - datos.baldes_recibidos)} baldes · ${datos.lecturas_sin_emparejar} lecturas sin viaje`
+              }
               estado={datos.baldes_anotados ? datos.baldes_anotados === datos.baldes_recibidos : null}
+              textoEstado={['Cuadra', 'No cuadra: revisar']}
             />
             <Kpi
               titulo="Disponibilidad de equipos"
               valor={pct(datos.disponibilidad_recursos)}
-              meta={`${fallas.length} fallas abiertas`}
+              meta={
+                fallas.length
+                  ? `${fallas.length} ${fallas.length === 1 ? 'falla abierta' : 'fallas abiertas'}`
+                  : 'Sin fallas abiertas'
+              }
+              estado={fallas.length ? false : null}
+              textoEstado={['', 'Hay fallas abiertas']}
             />
           </section>
           <p className="suave pequeno">
-            Sin regreso registrado, el ciclo se mide entre dos llegadas seguidas del mismo transportador al
+            Sin regreso registrado, el ciclo se mide entre dos llegadas seguidas del mismo {voc.persona} al
             bloque (máximo 3 h).
           </p>
 
-          <section className="pila">
-            <h2>Por bloque</h2>
-            <div className="tabla-envoltura">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Bloque</th>
-                    <th className="num">Viajes</th>
-                    <th className="num">Ciclo real (min)</th>
-                    <th className="num">Ciclo estándar (min)</th>
-                    <th className="num">Espera en bloque (min/viaje)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {datos.por_bloque.map((b) => (
-                    <tr key={b.bloque}>
-                      <td>{b.bloque}</td>
-                      <td className="num">{b.viajes}</td>
-                      <td className="num">{n(b.ciclo_promedio_min, 0)}</td>
-                      <td className="num">{n(b.ciclo_estandar_min, 0)}</td>
-                      <td className="num">{n(b.espera_bloque_promedio_min)}</td>
-                    </tr>
-                  ))}
-                  {!datos.por_bloque.length && (
-                    <tr>
-                      <td colSpan={5} className="suave">
-                        Sin viajes registrados en la fecha.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+          <section className="tarjeta pila">
+            <div className="fila entre">
+              <h2>Ciclo por bloque</h2>
+              <span className="suave pequeno">▮ real · ┃ estándar</span>
             </div>
+            {datos.por_bloque.length ? (
+              <div className="barras">
+                {datos.por_bloque.map((b) => {
+                  const lento =
+                    b.ciclo_promedio_min !== null &&
+                    b.ciclo_estandar_min !== null &&
+                    b.ciclo_promedio_min > b.ciclo_estandar_min * 1.15;
+                  return (
+                    <div key={b.bloque} className="barra-fila">
+                      <div className="rotulo">
+                        <strong>{b.bloque}</strong>
+                        <span>
+                          {b.viajes} viajes · {nulo(b.ciclo_promedio_min, ' min', 0) ?? 'sin ciclo'}
+                          {b.ciclo_estandar_min !== null && (
+                            <span className="suave"> / {n(b.ciclo_estandar_min, 0)} est.</span>
+                          )}
+                          {lento && <strong style={{ color: 'var(--ambar)' }}> · lento</strong>}
+                        </span>
+                      </div>
+                      <div className="pista" aria-hidden="true">
+                        <div
+                          className={`relleno ${lento ? 'lento' : ''}`}
+                          style={{ width: `${((b.ciclo_promedio_min ?? 0) / maxCiclo) * 100}%` }}
+                        />
+                        {b.ciclo_estandar_min !== null && (
+                          <div
+                            className="marca-estandar"
+                            style={{ left: `calc(${(b.ciclo_estandar_min / maxCiclo) * 100}% - 1px)` }}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="vacio">
+                <strong>Sin viajes en la fecha</strong>
+                <span>Cuando se registren viajes, aquí verá el ciclo de cada bloque.</span>
+              </div>
+            )}
           </section>
         </>
       )}
@@ -238,7 +271,7 @@ export function Tablero(props: { sesion: Sesion; maestros: Maestros }) {
                     <td className="num">{n(c.viajes_por_transportador)}</td>
                     <td className="num">{n(c.ciclo_promedio_min, 0)}</td>
                     <td className="num">{n(c.ciclo_estandar_promedio_min, 0)}</td>
-                    <td className="num">{n(c.espera_bloque_promedio_min)} min</td>
+                    <td className="num">{nulo(c.espera_bloque_promedio_min, ' min') ?? '—'}</td>
                     <td className="num">{pct(c.disponibilidad_recursos)}</td>
                   </tr>
                 ))}
@@ -251,13 +284,29 @@ export function Tablero(props: { sesion: Sesion; maestros: Maestros }) {
   );
 }
 
-function Kpi(props: { titulo: string; valor: string; meta: string; estado?: boolean | null }) {
+function Kpi(props: {
+  titulo: string;
+  valor: string | null;
+  meta: string;
+  estado?: boolean | null;
+  textoEstado?: [string, string];
+  vacio?: string;
+  destacado?: boolean;
+  compacto?: boolean;
+}) {
   const clase = props.estado === true ? 'bueno' : props.estado === false ? 'malo' : '';
+  const etiqueta =
+    props.estado === true ? props.textoEstado?.[0] : props.estado === false ? props.textoEstado?.[1] : '';
   return (
-    <div className={`kpi ${clase}`}>
-      <div className="pequeno suave">{props.titulo}</div>
-      <div className="valor">{props.valor}</div>
+    <div className={`kpi ${clase} ${props.destacado ? 'destacado' : ''}`}>
+      <div className="titulo">{props.titulo}</div>
+      {props.valor === null ? (
+        <div className="valor sin-dato">{props.vacio ?? 'Sin datos aún'}</div>
+      ) : (
+        <div className={`valor ${props.compacto ? 'compacto' : ''}`}>{props.valor}</div>
+      )}
       <div className="meta">{props.meta}</div>
+      {etiqueta && <span className={`chip estado ${props.estado ? 'activo' : 'tarde'}`}>{etiqueta}</span>}
     </div>
   );
 }

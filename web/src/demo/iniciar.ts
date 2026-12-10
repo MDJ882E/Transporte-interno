@@ -2,18 +2,6 @@
 // con los usuarios de prueba. Solo entra en la compilación `vite build --mode demo`.
 import { reiniciarDemo, responder } from './servidor';
 
-const USUARIOS = [
-  ['110', 'Jefe de sede Olas'],
-  ['111', 'Anotador del bloque Olas'],
-  ['112', 'Recibidor Olas'],
-  ['113', 'Transportador Olas'],
-  ['120', 'Jefe de sede Caribe'],
-  ['121', 'Anotador del bloque Caribe'],
-  ['123', 'Tractorista Caribe'],
-  ['101', 'Gerencia (todas las sedes)'],
-  ['100', 'Administrador'],
-];
-
 export async function iniciarDemo() {
   // Algunos visores bloquean IndexedDB: en ese caso se usa una versión en memoria.
   try {
@@ -39,14 +27,11 @@ export async function iniciarDemo() {
     return url.startsWith('/api/') ? responder(url, init) : original(entrada, init);
   };
 
-  const aviso = document.createElement('details');
+  const aviso = document.createElement('div');
   aviso.className = 'aviso-demo';
-  aviso.innerHTML = `<summary>Demo con datos ficticios · usuarios de prueba</summary>
-    <p>Todo se guarda solo en este navegador. PIN de todos: <b>1234</b>.</p>
-    <table>${USUARIOS.map(([d, r]) => `<tr><td><b>${d}</b></td><td>${r}</td></tr>`).join('')}</table>
-    <p>Para cambiar de usuario, use “Salir” en la app.</p>
-    <button type="button">Reiniciar datos de la demo</button>`;
-  aviso.querySelector('button')!.addEventListener('click', async () => {
+  aviso.setAttribute('role', 'note');
+  aviso.innerHTML = '<span>Demo · datos ficticios</span><button type="button">Reiniciar</button>';
+  aviso.querySelector('button')!.addEventListener('click', () => {
     reiniciarDemo();
     try {
       indexedDB.deleteDatabase('transporte-interno');

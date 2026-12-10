@@ -2,6 +2,7 @@
 // El usuario elige el archivo (CSV), confirma qué columna es cada dato, revisa y envía.
 import { useMemo, useState } from 'react';
 import type { Maestros, ResultadoImportacion, Sesion } from '@shared/dominio';
+import { Icono } from '../iconos';
 import { ErrorApi, post } from '../lib/api';
 import {
   adivinarAsignacion,
@@ -123,11 +124,11 @@ export function ImportarLecturas(props: { sesion: Sesion; maestros: Maestros }) 
 
   return (
     <main className="contenedor pila">
-      <h1>Importar lecturas de poscosecha</h1>
+      <h1>Lecturas de poscosecha</h1>
       <p className="suave">
         Cargue el archivo del sistema de código de barras. Cada lectura se une con la salida del mismo
-        transportador desde el bloque y se convierte en su llegada a poscosecha. Puede cargar el mismo archivo
-        varias veces: no se duplica.
+        transportador desde el bloque y queda como su llegada a poscosecha. Cargar el mismo archivo dos veces
+        no duplica nada.
       </p>
       {global && (
         <label>
@@ -141,8 +142,12 @@ export function ImportarLecturas(props: { sesion: Sesion; maestros: Maestros }) 
           </select>
         </label>
       )}
-      <label>
-        Archivo CSV
+      <label className="zona-archivo">
+        <Icono nombre="subir" />
+        <strong>{archivo ? 'Cambiar archivo' : 'Elegir archivo CSV'}</strong>
+        <span className="suave pequeno">
+          {archivo ?? 'Exportado del sistema de código de barras (.csv o .txt)'}
+        </span>
         <input
           type="file"
           accept=".csv,.txt,text/csv"

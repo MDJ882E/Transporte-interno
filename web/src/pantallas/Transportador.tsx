@@ -12,7 +12,8 @@ import {
 import { guardar, leer } from '../lib/almacen';
 import { api } from '../lib/api';
 import { ahoraIso, nuevoId, registrar } from '../lib/registro';
-import { Hoja, Opciones, haceMin, hora, useReloj } from '../ui';
+import { Hoja, Opciones, haceMin, hora, useReloj, avisar } from '../ui';
+import { vibrar, vocabulario } from '../lib/vocabulario';
 import { ReportarFalla } from './ReportarFalla';
 
 interface Llamado {
@@ -59,6 +60,8 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
   if (!estado) return null;
   const nombre = (id: number) => props.maestros.puntos.find((p) => p.id === id)?.nombre ?? '';
 
+  const voc = vocabulario(props.maestros, sede);
+
   async function cambiar(nuevo: EstadoTransportador, ...ops: OperacionEntrada[]) {
     setEstado(nuevo);
     await guardar(clave, nuevo);
@@ -93,6 +96,8 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
     const t = ahoraIso();
     const eventos = { ...estado.viaje.eventos, [evento]: t };
     const cerrado = siguienteEvento(Object.keys(eventos) as TipoEvento[]) === null;
+    vibrar();
+    avisar(cerrado ? 'Viaje terminado. ¡Buen trabajo!' : `${EVENTO_ACCION[evento]} · ${hora(t)}`);
     void cambiar(
       { ...estado, viaje: cerrado ? null : { ...estado.viaje, eventos } },
       { tipo: 'evento', id: nuevoId(), viaje_id: estado.viaje.id, evento, ocurrido_en: t },
@@ -105,8 +110,14 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
     return (
       <main className="contenedor pila">
         <h1>Hola, {props.sesion.usuario.nombre.split(' ')[0]}</h1>
+        <p className="suave">
+          Inicie el turno al empezar la jornada. Así sus viajes y esperas quedan registrados a su nombre.
+        </p>
         <button className="boton primario gigante" onClick={() => setHoja('turno')}>
-          Iniciar turno
+          <span className="texto">
+            Iniciar turno
+            <small>Elija su {voc.equipo}</small>
+          </span>
         </button>
         {hoja === 'turno' && (
           <ElegirRecurso
@@ -151,9 +162,12 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
 
       {estado.viaje && siguiente ? (
         <section className="tarjeta activa pila">
-          <h2>
-            {estado.viaje.origen} → {estado.viaje.destino}
-          </h2>
+          <div className="tarjeta-cabeza">
+            <h2>
+              {estado.viaje.origen} → {estado.viaje.destino}
+            </h2>
+            <span className="chip activo">En viaje</span>
+          </div>
           <div className="linea-eventos">
             {(Object.entries(estado.viaje.eventos) as [TipoEvento, string][]).map(([e, t]) => (
               <span key={e}>
@@ -167,30 +181,43 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
         </section>
       ) : (
         <section className="pila">
-          <h2>Llamados ({pendientes.length})</h2>
+          <div className="fila entre">
+            <h2>Llamados</h2>
+            <span className={`chip ${pendientes.length ? 'espera' : ''}`}>
+              {pendientes.length} pendientes
+            </span>
+          </div>
           {pendientes.map((l) => (
             <button
               key={l.id}
               className="boton primario gigante"
               onClick={() => iniciarViaje(l.bloque_id, l.id)}
             >
-              {l.bloque} · {haceMin(l.creado_en, ahora)}
+              <span className="texto">
+                Voy a {l.bloque}
+                <small>Llamó {haceMin(l.creado_en, ahora)}</small>
+              </span>
             </button>
           ))}
-          {!pendientes.length && <p className="suave">No hay garruchas listas. Espere el llamado.</p>}
+          {!pendientes.length && (
+            <div className="vacio">
+              <strong>No hay llamados por ahora</strong>
+              <span>Cuando un bloque tenga la flor lista, aparecerá aquí.</span>
+            </div>
+          )}
           <button className="boton bloque" onClick={() => setHoja('bloque')}>
             Viaje sin llamado
           </button>
         </section>
       )}
 
-      <div className="fila">
+      <div className="acciones-secundarias">
         {!estado.espera && (
-          <button className="boton" style={{ flex: 1 }} onClick={() => setHoja('espera')}>
+          <button className="boton secundario" onClick={() => setHoja('espera')}>
             Registrar espera
           </button>
         )}
-        <button className="boton peligro" style={{ flex: 1 }} onClick={() => setHoja('falla')}>
+        <button className="boton peligro" onClick={() => setHoja('falla')}>
           Reportar falla
         </button>
       </div>
@@ -249,7 +276,7 @@ function ElegirRecurso(props: {
 }) {
   const recursos = props.maestros.recursos.filter((r) => r.sede_id === props.sede);
   return (
-    <Hoja titulo="¿Con qué garrucha o equipo trabaja?" alCerrar={props.alCerrar}>
+    <Hoja titulo="¿Con qué equipo trabaja hoy?" alCerrar={props.alCerrar}>
       <Opciones
         opciones={recursos.map((r) => ({ valor: r.id, texto: r.codigo }))}
         elegida={null}

@@ -3,7 +3,8 @@ import { ROL_NOMBRE, type Maestros, type Rol, type Sesion } from '@shared/domini
 import { borrar, contarPendientes, guardar, leerMaestros, leerSesion } from './lib/almacen';
 import { api, ErrorApi } from './lib/api';
 import { iniciarSincronizacion, sincronizar } from './lib/sync';
-import { AvisoSync, EstadoEnvio } from './ui';
+import { AvisoSync, EstadoEnvio, Toast } from './ui';
+import { Icono } from './iconos';
 import { Ingreso } from './pantallas/Ingreso';
 import { Despacho } from './pantallas/Despacho';
 import { Transportador } from './pantallas/Transportador';
@@ -21,6 +22,16 @@ const VISTAS: Record<Rol, Vista[]> = {
   jefe_sede: ['tablero', 'despacho', 'lecturas', 'correcciones', 'administracion'],
   gerencia: ['tablero'],
   admin: ['tablero', 'lecturas', 'correcciones', 'administracion'],
+};
+
+/** Nombre corto para la barra inferior (cabe en un celular de 360 px). */
+const NOMBRE_CORTO: Record<Vista, string> = {
+  despacho: 'Despacho',
+  turno: 'Mi turno',
+  tablero: 'Tablero',
+  lecturas: 'Lecturas',
+  correcciones: 'Corregir',
+  administracion: 'Equipo',
 };
 
 const NOMBRE_VISTA: Record<Vista, string> = {
@@ -99,37 +110,50 @@ export function App() {
   if (!sesion) return <Ingreso alIngresar={alIngresar} />;
 
   const vistas = VISTAS[sesion.usuario.rol];
+  const sedeNombre = sesion.usuario.sede_id
+    ? (maestros?.sedes.find((x) => x.id === sesion.usuario.sede_id)?.nombre ?? sesion.usuario.sede_id)
+    : 'Todas las sedes';
   return (
     <>
       <header className="barra">
-        <div className="fila entre">
-          <div>
+        <div className="barra-interior">
+          <div className="quien">
             <strong>{sesion.usuario.nombre}</strong>
-            <div className="pequeno" style={{ opacity: 0.85 }}>
-              {ROL_NOMBRE[sesion.usuario.rol]}
-              {sesion.usuario.sede_id
-                ? ` · ${maestros?.sedes.find((x) => x.id === sesion.usuario.sede_id)?.nombre ?? sesion.usuario.sede_id}`
-                : ''}
-            </div>
+            <span>
+              {ROL_NOMBRE[sesion.usuario.rol]} · {sedeNombre}
+            </span>
           </div>
-          <div className="fila">
+          <div className="acciones">
             <EstadoEnvio />
-            <button onClick={salir}>Salir</button>
+            <button className="salir" onClick={salir} aria-label="Salir">
+              <Icono nombre="salir" />
+              <span>Salir</span>
+            </button>
           </div>
         </div>
       </header>
       {vistas.length > 1 && (
-        <nav className="contenedor ancho" style={{ paddingBottom: 0 }}>
-          <div className="pestanas" role="tablist">
+        <nav className="nav-inferior" aria-label="Secciones">
+          <ul>
             {vistas.map((v) => (
-              <button key={v} role="tab" aria-selected={vista === v} onClick={() => setVista(v)}>
-                {NOMBRE_VISTA[v]}
-              </button>
+              <li key={v}>
+                <button
+                  aria-current={vista === v ? 'page' : undefined}
+                  title={NOMBRE_VISTA[v]}
+                  onClick={() => setVista(v)}
+                >
+                  <span className="pastilla">
+                    <Icono nombre={v} />
+                  </span>
+                  {NOMBRE_CORTO[v]}
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         </nav>
       )}
-      <div className="contenedor ancho" style={{ paddingBottom: 0 }}>
+      <Toast />
+      <div className="contenedor ancho" style={{ paddingBottom: 0, paddingTop: 0 }}>
         <AvisoSync />
         {error && <div className="aviso error">{error}</div>}
       </div>
