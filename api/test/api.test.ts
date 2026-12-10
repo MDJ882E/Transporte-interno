@@ -337,4 +337,128 @@ describe.skipIf(!url)('API con base de datos', () => {
     });
     expect(r.statusCode).toBe(403);
   });
+
+  it('el jefe de sede anula un viaje y la lectura de poscosecha pasa al viaje correcto', async () => {
+    const dos = maestros.transportadores.find((t) => t.nombre === 'Transportador dos')!;
+    const viaje = (id: string, min: number) => ({
+      tipo: 'viaje',
+      id,
+      transportador_id: dos.id,
+      turno_id: null,
+      recurso_id: null,
+      llamado_id: null,
+      origen_id: punto('B1'),
+      destino_id: punto('POS1'),
+      producto: 'flor',
+      cantidad: 1,
+      unidad: 'garrucha',
+      creado_en: hace(min),
+    });
+    const primero = randomUUID();
+    const duplicado = randomUUID(); // el anotador registró dos veces la misma salida
+    const ev = (v: string, evento: string, min: number) => ({
+      tipo: 'evento',
+      id: randomUUID(),
+      viaje_id: v,
+      evento,
+      ocurrido_en: hace(min),
+    });
+    const r = await sync('111', [
+      viaje(primero, 105),
+      ev(primero, 'llegada_bloque', 105),
+      ev(primero, 'salida_bloque', 100),
+      viaje(duplicado, 72),
+      ev(duplicado, 'llegada_bloque', 72),
+      ev(duplicado, 'salida_bloque', 70),
+    ]);
+    expect(r.rechazadas).toEqual([]);
+    await pedir('110', 'POST', '/api/lecturas', {
+      archivo: null,
+      lecturas: [{ codigo_transportador: 'T114', baldes: 9, ocurrido_en: hace(64), novedad: null }],
+    });
+    const lectura = async () =>
+      (await db.query(`SELECT viaje_id FROM lectura_poscosecha WHERE codigo_transportador = 'T114'`)).rows[0]
+        ?.viaje_id;
+    expect(await lectura()).toBe(duplicado);
+
+    // Solo el jefe de sede o el administrador corrigen, y siempre con motivo.
+    expect(
+      (await pedir('111', 'PATCH', `/api/viajes/${duplicado}`, { anulado: true, motivo: 'Doble' }))
+        .statusCode,
+    ).toBe(403);
+    expect((await pedir('110', 'PATCH', `/api/viajes/${duplicado}`, { anulado: true })).statusCode).toBe(400);
+
+    const anular = await pedir('110', 'PATCH', `/api/viajes/${duplicado}`, {
+      anulado: true,
+      motivo: 'Salida registrada dos veces',
+    });
+    expect(anular.statusCode).toBe(200);
+    expect(anular.json()).toEqual({ accion: 'anular' });
+    expect(await lectura()).toBe(primero);
+    const recibos = await db.query('SELECT viaje_id FROM recibo WHERE viaje_id IN ($1, $2)', [
+      primero,
+      duplicado,
+    ]);
+    expect(recibos.rows.map((x) => x.viaje_id)).toEqual([primero]);
+
+    // El anulado no cuenta en el tablero, pero el jefe lo ve en la lista de correcciones.
+    const fecha = hoyLocal('-05:00', new Date(t0 - 72 * 60_000));
+    const lista = (await pedir('110', 'GET', `/api/viajes?fecha=${fecha}&anulados=1`)).json();
+    expect(lista.find((v: { id: string }) => v.id === duplicado)?.anulado).toBe(true);
+    const deLider = (await pedir('111', 'GET', `/api/viajes?fecha=${fecha}&anulados=1`)).json();
+    expect(deLider.some((v: { id: string }) => v.id === duplicado)).toBe(false);
+
+    // Corrección de horas: se respeta el orden del viaje.
+    const mal = await pedir('110', 'PATCH', `/api/viajes/${primero}`, {
+      eventos: { salida_bloque: hace(110) },
+      motivo: 'Hora mal anotada',
+    });
+    expect(mal.statusCode).toBe(400);
+    const bien = await pedir('110', 'PATCH', `/api/viajes/${primero}`, {
+      eventos: { llegada_bloque: hace(108) },
+      motivo: 'El transportador llegó antes',
+    });
+    expect(bien.json()).toEqual({ accion: 'corregir' });
+    expect((await pedir('110', 'PATCH', `/api/viajes/${primero}`, { motivo: 'Nada' })).statusCode).toBe(400);
+
+    const historial = (await pedir('110', 'GET', `/api/historial/viaje/${primero}`)).json();
+    expect(historial).toHaveLength(1);
+    expect(historial[0]).toMatchObject({
+      accion: 'corregir',
+      motivo: 'El transportador llegó antes',
+      usuario: 'Jefe Olas demo',
+    });
+    expect(Date.parse(historial[0].antes.eventos.llegada_bloque)).toBe(Date.parse(hace(105)));
+    expect(Date.parse(historial[0].despues.eventos.llegada_bloque)).toBe(Date.parse(hace(108)));
+
+    const restaurar = await pedir('110', 'PATCH', `/api/viajes/${duplicado}`, {
+      anulado: false,
+      motivo: 'Era un viaje real',
+    });
+    expect(restaurar.json()).toEqual({ accion: 'restaurar' });
+    expect((await pedir('110', 'GET', `/api/historial/viaje/${duplicado}`)).json()).toHaveLength(2);
+  });
+
+  it('el jefe de sede crea, renombra y desactiva garruchas', async () => {
+    const crear = await pedir('110', 'POST', '/api/recursos', { codigo: 'G10', tipo: 'garrucha' });
+    expect(crear.statusCode).toBe(201);
+    const id = crear.json().id as number;
+    expect(
+      (await pedir('110', 'POST', '/api/recursos', { codigo: 'G10', tipo: 'garrucha' })).statusCode,
+    ).toBe(409);
+    expect((await pedir('110', 'POST', '/api/recursos', { codigo: 'T1', tipo: 'tractor' })).statusCode).toBe(
+      400,
+    );
+    expect(
+      (await pedir('111', 'POST', '/api/recursos', { codigo: 'G11', tipo: 'garrucha' })).statusCode,
+    ).toBe(403);
+    expect((await pedir('110', 'PATCH', `/api/recursos/${id}`, { codigo: 'G01' })).statusCode).toBe(409);
+
+    expect((await pedir('110', 'PATCH', `/api/recursos/${id}`, { activo: false })).statusCode).toBe(200);
+    const lista = (await pedir('110', 'GET', '/api/recursos')).json();
+    expect(lista.find((x: { id: number }) => x.id === id)).toMatchObject({ codigo: 'G10', activo: false });
+    const m = (await pedir('113', 'GET', '/api/maestros')).json() as Maestros;
+    expect(m.recursos.some((x) => x.codigo === 'G10')).toBe(false);
+    expect((await pedir('110', 'GET', `/api/historial/recurso/${id}`)).json()).toHaveLength(2);
+  });
 });

@@ -16,6 +16,9 @@ export interface ViajeDetalle {
   creado_en: string;
   eventos: Record<string, string>;
   recibido: boolean;
+  anulado: boolean;
+  /** Baldes por cuenta, si el anotador los registró. */
+  contenido: { cuenta: string; baldes: number }[];
 }
 
 /** Subconsulta con los eventos de un viaje como JSON ([{tipo, ocurrido_en}]). Requiere el alias v para viaje. */
@@ -35,22 +38,31 @@ export async function viajesDelDia(
   desde: Date,
   hasta: Date,
   transportadorId?: number,
+  incluirAnulados = false,
 ): Promise<ViajeDetalle[]> {
-  const r = await app.db.query<Omit<ViajeDetalle, 'eventos'> & { eventos: string | null }>(
+  const r = await app.db.query<
+    Omit<ViajeDetalle, 'eventos' | 'contenido'> & { eventos: string | null; contenido: string | null }
+  >(
     `SELECT v.id, u.nombre AS transportador, v.transportador_id, o.nombre AS origen, v.origen_id,
             d.nombre AS destino, v.destino_id, v.producto, v.cantidad, v.unidad, v.llamado_id, v.creado_en,
             ${EVENTOS_JSON} AS eventos,
-            CAST(CASE WHEN EXISTS (SELECT 1 FROM recibo r WHERE r.viaje_id = v.id) THEN 1 ELSE 0 END AS BIT) AS recibido
+            CAST(CASE WHEN EXISTS (SELECT 1 FROM recibo r WHERE r.viaje_id = v.id) THEN 1 ELSE 0 END AS BIT) AS recibido,
+            v.anulado,
+            (SELECT c.cuenta, c.baldes FROM viaje_contenido c WHERE c.viaje_id = v.id FOR JSON PATH) AS contenido
      FROM viaje v
      JOIN usuario u ON u.id = v.transportador_id
      JOIN punto o ON o.id = v.origen_id
      JOIN punto d ON d.id = v.destino_id
-     WHERE v.sede_id = $1 AND v.creado_en >= $2 AND v.creado_en < $3 AND v.anulado = 0
+     WHERE v.sede_id = $1 AND v.creado_en >= $2 AND v.creado_en < $3 AND ($5 = 1 OR v.anulado = 0)
        AND ($4 IS NULL OR v.transportador_id = $4)
      ORDER BY v.creado_en DESC`,
-    [sede, desde, hasta, transportadorId ?? null],
+    [sede, desde, hasta, transportadorId ?? null, incluirAnulados],
   );
-  return r.rows.map((v) => ({ ...v, eventos: leerEventos(v.eventos) }));
+  return r.rows.map((v) => ({
+    ...v,
+    eventos: leerEventos(v.eventos),
+    contenido: v.contenido ? JSON.parse(v.contenido) : [],
+  }));
 }
 
 export async function rutasConsulta(app: FastifyInstance) {
@@ -74,11 +86,20 @@ export async function rutasConsulta(app: FastifyInstance) {
 
   // Viajes del día. El transportador ve solo los suyos; los demás roles, toda la sede.
   app.get('/api/viajes', { preHandler: app.requiere() }, async (req, rep) => {
-    const q = req.query as { sede?: string; fecha?: string };
+    const q = req.query as { sede?: string; fecha?: string; anulados?: string };
     const sede = sedeConsulta(req.user, q.sede);
     if (!sede) return rep.code(400).send({ error: 'Indique la sede.' });
     const { desde, hasta } = ventanaDia(q.fecha ?? hoyLocal(app.offsetZona), app.offsetZona);
-    return viajesDelDia(app, sede, desde, hasta, req.user.rol === 'transportador' ? req.user.id : undefined);
+    // Los anulados solo los ve quien puede corregir.
+    const anulados = q.anulados === '1' && (req.user.rol === 'jefe_sede' || req.user.rol === 'admin');
+    return viajesDelDia(
+      app,
+      sede,
+      desde,
+      hasta,
+      req.user.rol === 'transportador' ? req.user.id : undefined,
+      anulados,
+    );
   });
 
   // Fallas abiertas de la sede.

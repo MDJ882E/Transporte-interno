@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { LoteLecturasSchema, type ResultadoImportacion } from '@shared/dominio';
 import { sedeConsulta } from '../app';
-import { enTransaccion } from '../db';
+import { enTransaccion, type Cliente } from '../db';
 import { emparejar, VENTANA_EMPAREJAR_MIN } from '../emparejar';
 
 export async function rutasLecturas(app: FastifyInstance) {
@@ -68,64 +68,83 @@ export async function rutasLecturas(app: FastifyInstance) {
 
         // Emparejar todas las lecturas pendientes del rango del archivo (también las de importaciones previas).
         const tiempos = lote.data.lecturas.map((l) => Date.parse(l.ocurrido_en));
-        const desde = new Date(Math.min(...tiempos) - 86_400_000);
-        const hasta = new Date(Math.max(...tiempos) + 60_000);
-        const pendientes = await c.query<{
-          id: number;
-          transportador_id: number;
-          ocurrido_en: Date;
-          baldes: number;
-          novedad: string | null;
-        }>(
-          `SELECT id, transportador_id, ocurrido_en, baldes, novedad FROM lectura_poscosecha
-           WHERE sede_id = $1 AND viaje_id IS NULL AND transportador_id IS NOT NULL
-             AND ocurrido_en BETWEEN $2 AND $3`,
-          [sede, desde, hasta],
+        const r = await emparejarPendientes(
+          c,
+          sede,
+          new Date(Math.min(...tiempos) - 86_400_000),
+          new Date(Math.max(...tiempos) + 60_000),
+          req.user.id,
         );
-        const abiertos = await c.query<{ id: string; transportador_id: number; salida_bloque: Date }>(
-          `SELECT v.id, v.transportador_id, s.ocurrido_en AS salida_bloque
-           FROM viaje v
-           JOIN evento_viaje s ON s.viaje_id = v.id AND s.tipo = 'salida_bloque'
-           WHERE v.sede_id = $1 AND v.anulado = 0
-             AND s.ocurrido_en BETWEEN DATEADD(MINUTE, -$4, $2) AND $3
-             AND NOT EXISTS (SELECT 1 FROM evento_viaje d WHERE d.viaje_id = v.id AND d.tipo = 'llegada_destino')
-             AND NOT EXISTS (SELECT 1 FROM lectura_poscosecha l WHERE l.viaje_id = v.id)`,
-          [sede, desde, hasta, VENTANA_EMPAREJAR_MIN],
-        );
-        const pares = emparejar(
-          abiertos.rows,
-          pendientes.rows.map((l) => ({
-            clave: l.id,
-            transportador_id: l.transportador_id,
-            ocurrido_en: l.ocurrido_en,
-          })),
-        );
-        const porId = new Map(pendientes.rows.map((l) => [l.id, l]));
-        for (const [lecturaId, viajeId] of pares) {
-          const l = porId.get(lecturaId as number)!;
-          await c.query('UPDATE lectura_poscosecha SET viaje_id = $2 WHERE id = $1', [lecturaId, viajeId]);
-          await c.query(
-            `IF NOT EXISTS (SELECT 1 FROM evento_viaje WHERE viaje_id = $1 AND tipo = 'llegada_destino')
-               INSERT INTO evento_viaje (id, viaje_id, tipo, ocurrido_en, registrado_por, origen)
-               VALUES (NEWID(), $1, 'llegada_destino', $2, $3, 'lectura_poscosecha')`,
-            [viajeId, l.ocurrido_en, req.user.id],
-          );
-          await c.query(
-            `IF NOT EXISTS (SELECT 1 FROM recibo WHERE viaje_id = $1)
-               INSERT INTO recibo (id, viaje_id, recibido_por, ocurrido_en, cantidad, novedad)
-               VALUES (NEWID(), $1, $2, $3, $4, $5)`,
-            [viajeId, req.user.id, l.ocurrido_en, l.baldes, l.novedad],
-          );
-        }
 
         return {
           leidas: lote.data.lecturas.length,
           nuevas,
-          emparejadas: pares.size,
+          emparejadas: r.emparejadas,
           sin_transportador: codigos.filter((k) => !mapa.has(k)),
-          sin_viaje: pendientes.rows.length - pares.size,
+          sin_viaje: r.pendientes - r.emparejadas,
         };
       });
     },
   );
+}
+
+/**
+ * Une las lecturas sin viaje de la sede, entre desde y hasta, con las salidas abiertas del mismo transportador.
+ * Por cada par registra la llegada a poscosecha y el recibo. Se usa al importar y al anular un viaje.
+ */
+export async function emparejarPendientes(
+  c: Cliente,
+  sede: string,
+  desde: Date,
+  hasta: Date,
+  usuarioId: number,
+): Promise<{ pendientes: number; emparejadas: number }> {
+  const pendientes = await c.query<{
+    id: number;
+    transportador_id: number;
+    ocurrido_en: Date;
+    baldes: number;
+    novedad: string | null;
+  }>(
+    `SELECT id, transportador_id, ocurrido_en, baldes, novedad FROM lectura_poscosecha
+       WHERE sede_id = $1 AND viaje_id IS NULL AND transportador_id IS NOT NULL
+         AND ocurrido_en BETWEEN $2 AND $3`,
+    [sede, desde, hasta],
+  );
+  const abiertos = await c.query<{ id: string; transportador_id: number; salida_bloque: Date }>(
+    `SELECT v.id, v.transportador_id, s.ocurrido_en AS salida_bloque
+       FROM viaje v
+       JOIN evento_viaje s ON s.viaje_id = v.id AND s.tipo = 'salida_bloque'
+       WHERE v.sede_id = $1 AND v.anulado = 0
+         AND s.ocurrido_en BETWEEN DATEADD(MINUTE, -$4, $2) AND $3
+         AND NOT EXISTS (SELECT 1 FROM evento_viaje d WHERE d.viaje_id = v.id AND d.tipo = 'llegada_destino')
+         AND NOT EXISTS (SELECT 1 FROM lectura_poscosecha l WHERE l.viaje_id = v.id)`,
+    [sede, desde, hasta, VENTANA_EMPAREJAR_MIN],
+  );
+  const pares = emparejar(
+    abiertos.rows,
+    pendientes.rows.map((l) => ({
+      clave: l.id,
+      transportador_id: l.transportador_id,
+      ocurrido_en: l.ocurrido_en,
+    })),
+  );
+  const porId = new Map(pendientes.rows.map((l) => [l.id, l]));
+  for (const [lecturaId, viajeId] of pares) {
+    const l = porId.get(lecturaId as number)!;
+    await c.query('UPDATE lectura_poscosecha SET viaje_id = $2 WHERE id = $1', [lecturaId, viajeId]);
+    await c.query(
+      `IF NOT EXISTS (SELECT 1 FROM evento_viaje WHERE viaje_id = $1 AND tipo = 'llegada_destino')
+           INSERT INTO evento_viaje (id, viaje_id, tipo, ocurrido_en, registrado_por, origen)
+           VALUES (NEWID(), $1, 'llegada_destino', $2, $3, 'lectura_poscosecha')`,
+      [viajeId, l.ocurrido_en, usuarioId],
+    );
+    await c.query(
+      `IF NOT EXISTS (SELECT 1 FROM recibo WHERE viaje_id = $1)
+           INSERT INTO recibo (id, viaje_id, recibido_por, ocurrido_en, cantidad, novedad)
+           VALUES (NEWID(), $1, $2, $3, $4, $5)`,
+      [viajeId, usuarioId, l.ocurrido_en, l.baldes, l.novedad],
+    );
+  }
+  return { pendientes: pendientes.rows.length, emparejadas: pares.size };
 }

@@ -12,6 +12,7 @@ import { rutasConsulta } from './rutas/consulta';
 import { rutasTablero } from './rutas/tablero';
 import { rutasUsuarios } from './rutas/usuarios';
 import { rutasLecturas } from './rutas/lecturas';
+import { rutasCorrecciones } from './rutas/correcciones';
 
 export interface UsuarioToken {
   id: number;
@@ -82,6 +83,7 @@ export async function crearApp(o: OpcionesApp) {
   await app.register(rutasTablero);
   await app.register(rutasUsuarios);
   await app.register(rutasLecturas);
+  await app.register(rutasCorrecciones);
 
   if (o.carpetaWeb) {
     await app.register(estaticos, {

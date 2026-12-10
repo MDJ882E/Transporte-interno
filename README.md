@@ -26,11 +26,13 @@ El transportador no necesita teléfono en el piloto. Si más adelante lo lleva, 
 | Transportador | Turno, viajes, esperas y fallas (opcional en el piloto) | Sus llamados y su viaje en curso |
 | Líder de corte (anotador) | Llamados, llegada del transportador, salida con contenido, fallas | Sus bloques y el tablero de la sede |
 | Recibidor de poscosecha | Importa lecturas | Resultado de la importación |
-| Jefe de sede | Todo lo anterior en su sede; usuarios operativos y cuentas | Tablero, exportación a Excel |
+| Jefe de sede | Todo lo anterior en su sede; usuarios operativos, cuentas y equipos; anula o corrige viajes con motivo | Tablero, exportación a Excel, historial de correcciones |
 | Gerencia | Solo lectura | Tablero de cualquier sede y comparativo |
 | Administrador | Usuarios de todas las sedes | Todo |
 
 Los permisos se verifican en el servidor en cada consulta, no solo en la pantalla.
+
+Ningún registro se borra para corregirlo. El jefe de sede anula o corrige un viaje desde la pantalla **Correcciones**, siempre con un motivo; el antes y el después quedan en la tabla `cambio`. Si el viaje anulado tenía una lectura de poscosecha, la lectura se vuelve a unir con el viaje correcto.
 
 ## Estructura
 

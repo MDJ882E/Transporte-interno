@@ -10,16 +10,17 @@ import { Transportador } from './pantallas/Transportador';
 import { Tablero } from './pantallas/Tablero';
 import { ImportarLecturas } from './pantallas/ImportarLecturas';
 import { Administracion } from './pantallas/Administracion';
+import { Correcciones } from './pantallas/Correcciones';
 
-type Vista = 'despacho' | 'turno' | 'tablero' | 'lecturas' | 'administracion';
+type Vista = 'despacho' | 'turno' | 'tablero' | 'lecturas' | 'correcciones' | 'administracion';
 
 const VISTAS: Record<Rol, Vista[]> = {
   transportador: ['turno'],
   lider_corte: ['despacho', 'tablero'],
   recibidor: ['lecturas'],
-  jefe_sede: ['tablero', 'despacho', 'lecturas', 'administracion'],
+  jefe_sede: ['tablero', 'despacho', 'lecturas', 'correcciones', 'administracion'],
   gerencia: ['tablero'],
-  admin: ['tablero', 'lecturas', 'administracion'],
+  admin: ['tablero', 'lecturas', 'correcciones', 'administracion'],
 };
 
 const NOMBRE_VISTA: Record<Vista, string> = {
@@ -27,7 +28,8 @@ const NOMBRE_VISTA: Record<Vista, string> = {
   turno: 'Mi turno',
   tablero: 'Tablero',
   lecturas: 'Lecturas poscosecha',
-  administracion: 'Usuarios',
+  correcciones: 'Correcciones',
+  administracion: 'Usuarios y equipos',
 };
 
 export function App() {
@@ -135,6 +137,7 @@ export function App() {
       {maestros && vista === 'turno' && <Transportador sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'tablero' && <Tablero sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'lecturas' && <ImportarLecturas sesion={sesion} maestros={maestros} />}
+      {maestros && vista === 'correcciones' && <Correcciones sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'administracion' && <Administracion sesion={sesion} maestros={maestros} />}
     </>
   );

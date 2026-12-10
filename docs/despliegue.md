@@ -78,7 +78,7 @@ Después, desde la app (rol jefe de sede o administrador), pantalla **Usuarios**
 2. A cada transportador, asignar su **código en poscosecha**: el valor de la columna `empleado` del informe, con los ceros a la izquierda (por ejemplo `00001234`).
 3. Cargar las **cuentas o clientes** de los baldes.
 
-Las garruchas o tractores (tabla `recurso`) se cargan por SQL mientras no haya pantalla para ellos.
+4. Cargar las **garruchas o tractores** de la sede, en la sección *Garruchas y equipos* de la misma pantalla.
 
 ## Actualizar
 

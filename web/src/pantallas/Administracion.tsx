@@ -13,6 +13,18 @@ interface Usuario {
   codigo_barras: string | null;
 }
 
+interface Recurso {
+  id: number;
+  sede_id: string;
+  codigo: string;
+  tipo: string;
+  capacidad: number | null;
+  activo: boolean;
+}
+
+/** Equipos que admite cada medio de transporte. */
+const TIPOS_EQUIPO = { cable_via: ['garrucha'], tractor: ['tractor', 'remolque'] } as const;
+
 interface Cuenta {
   codigo: string;
   nombre: string;
@@ -24,6 +36,14 @@ export function Administracion(props: { sesion: Sesion; maestros: Maestros }) {
   const roles: Rol[] = esAdmin ? [...ROLES] : ['transportador', 'lider_corte', 'recibidor'];
   const [usuarios, setUsuarios] = useState<Usuario[]>([]);
   const [cuentas, setCuentas] = useState<Cuenta[]>([]);
+  const [recursos, setRecursos] = useState<Recurso[]>([]);
+  const [equipo, setEquipo] = useState({
+    sede_id: props.sesion.usuario.sede_id ?? props.maestros.sedes[0]?.id ?? '',
+    codigo: '',
+    tipo: '',
+  });
+  const medioEquipo = props.maestros.sedes.find((s) => s.id === equipo.sede_id)?.medio ?? 'cable_via';
+  const tiposEquipo = TIPOS_EQUIPO[medioEquipo];
   const [mensaje, setMensaje] = useState<{ ok: boolean; texto: string } | null>(null);
   const [nuevo, setNuevo] = useState({
     documento: '',
@@ -36,9 +56,14 @@ export function Administracion(props: { sesion: Sesion; maestros: Maestros }) {
   const [cuenta, setCuenta] = useState({ codigo: '', nombre: '' });
 
   const cargar = useCallback(async () => {
-    const [u, c] = await Promise.all([api<Usuario[]>('/api/usuarios'), api<Cuenta[]>('/api/cuentas')]);
+    const [u, c, r] = await Promise.all([
+      api<Usuario[]>('/api/usuarios'),
+      api<Cuenta[]>('/api/cuentas'),
+      api<Recurso[]>('/api/recursos'),
+    ]);
     setUsuarios(u);
     setCuentas(c);
+    setRecursos(r);
   }, []);
   useEffect(() => void cargar().catch(() => setMensaje({ ok: false, texto: 'Sin conexión.' })), [cargar]);
 
@@ -74,7 +99,7 @@ export function Administracion(props: { sesion: Sesion; maestros: Maestros }) {
 
   return (
     <main className="contenedor ancho pila">
-      <h1>Usuarios y cuentas</h1>
+      <h1>Usuarios, cuentas y equipos</h1>
       {mensaje && <div className={`aviso ${mensaje.ok ? 'ok' : 'error'}`}>{mensaje.texto}</div>}
 
       <form className="tarjeta pila" onSubmit={crearUsuario}>
@@ -260,6 +285,122 @@ export function Administracion(props: { sesion: Sesion; maestros: Maestros }) {
               {c.nombre} ({c.codigo})
             </button>
           ))}
+        </div>
+      </section>
+
+      <section className="tarjeta pila">
+        <h2>Garruchas y equipos</h2>
+        <p className="suave pequeno">
+          El transportador elige su equipo al iniciar turno. Un equipo desactivado deja de aparecer en los
+          teléfonos al actualizar, pero conserva su historial.
+        </p>
+        <form
+          className="fila"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const tipo = equipo.tipo || tiposEquipo[0];
+            if (
+              await ejecutar(
+                () => post('/api/recursos', { ...equipo, codigo: equipo.codigo.trim(), tipo }),
+                `Equipo ${equipo.codigo.trim()} creado.`,
+              )
+            )
+              setEquipo({ ...equipo, codigo: '' });
+          }}
+        >
+          {esAdmin && (
+            <select
+              value={equipo.sede_id}
+              onChange={(e) => setEquipo({ ...equipo, sede_id: e.target.value, tipo: '' })}
+              aria-label="Sede del equipo"
+            >
+              {props.maestros.sedes.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.nombre}
+                </option>
+              ))}
+            </select>
+          )}
+          {tiposEquipo.length > 1 && (
+            <select
+              value={equipo.tipo || tiposEquipo[0]}
+              onChange={(e) => setEquipo({ ...equipo, tipo: e.target.value })}
+              aria-label="Tipo de equipo"
+            >
+              {tiposEquipo.map((t) => (
+                <option key={t} value={t}>
+                  {t[0]!.toUpperCase() + t.slice(1)}
+                </option>
+              ))}
+            </select>
+          )}
+          <input
+            placeholder={medioEquipo === 'cable_via' ? 'Código, ej. G12' : 'Código, ej. TR2'}
+            value={equipo.codigo}
+            maxLength={20}
+            onChange={(e) => setEquipo({ ...equipo, codigo: e.target.value.toUpperCase() })}
+            required
+            aria-label="Código del equipo"
+            style={{ flex: 1 }}
+          />
+          <button className="boton">Agregar</button>
+        </form>
+        <div className="tabla-envoltura">
+          <table>
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Tipo</th>
+                {esAdmin && <th>Sede</th>}
+                <th>Estado</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {recursos.map((r) => (
+                <tr key={r.id} style={{ opacity: r.activo ? 1 : 0.55 }}>
+                  <td>
+                    <strong>{r.codigo}</strong>
+                  </td>
+                  <td>{r.tipo}</td>
+                  {esAdmin && <td>{r.sede_id}</td>}
+                  <td>{r.activo ? 'Activo' : 'Inactivo'}</td>
+                  <td className="fila">
+                    <button
+                      className="enlace"
+                      onClick={() => {
+                        const codigo = prompt(`Nuevo código para ${r.codigo}`, r.codigo)
+                          ?.trim()
+                          .toUpperCase();
+                        if (codigo && codigo !== r.codigo)
+                          void ejecutar(() => patch(`/api/recursos/${r.id}`, { codigo }), 'Código cambiado.');
+                      }}
+                    >
+                      Renombrar
+                    </button>
+                    <button
+                      className="enlace"
+                      onClick={() =>
+                        void ejecutar(
+                          () => patch(`/api/recursos/${r.id}`, { activo: !r.activo }),
+                          r.activo ? `Equipo ${r.codigo} desactivado.` : `Equipo ${r.codigo} activado.`,
+                        )
+                      }
+                    >
+                      {r.activo ? 'Desactivar' : 'Activar'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {!recursos.length && (
+                <tr>
+                  <td colSpan={5} className="suave">
+                    Sin equipos registrados.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </section>
     </main>
