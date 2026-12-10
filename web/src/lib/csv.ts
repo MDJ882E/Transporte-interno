@@ -38,9 +38,15 @@ export function parsearCsv(texto: string): string[][] {
 
 /**
  * Convierte fecha y hora locales a ISO con el desfase de la sede.
- * Acepta 'dd/mm/aaaa hh:mm[:ss]', 'aaaa-mm-dd hh:mm[:ss]', ISO completo y la hora en una columna aparte.
+ * Acepta 'dd/mm/aaaa hh:mm[:ss]' (o 'mm/dd/aaaa' con orden 'mdy'), 'aaaa-mm-dd hh:mm[:ss]', ISO completo,
+ * a. m./p. m. y la hora en una columna aparte.
  */
-export function fechaHoraIso(fecha: string, hora = '', offset = '-05:00'): string | null {
+export function fechaHoraIso(
+  fecha: string,
+  hora = '',
+  offset = '-05:00',
+  orden: OrdenFecha = 'dmy',
+): string | null {
   const texto = `${fecha} ${hora}`.trim().replace('T', ' ');
   if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(fecha.trim())) {
     const d = new Date(fecha.trim());
@@ -49,7 +55,8 @@ export function fechaHoraIso(fecha: string, hora = '', offset = '-05:00'): strin
   let a: string, m: string, d: string, resto: string;
   const dmy = texto.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})\s+(.*)$/);
   const ymd = texto.match(/^(\d{4})-(\d{1,2})-(\d{1,2})\s+(.*)$/);
-  if (dmy) [, d, m, a, resto] = dmy as unknown as [string, string, string, string, string];
+  if (dmy && orden === 'mdy') [, m, d, a, resto] = dmy as unknown as [string, string, string, string, string];
+  else if (dmy) [, d, m, a, resto] = dmy as unknown as [string, string, string, string, string];
   else if (ymd) [, a, m, d, resto] = ymd as unknown as [string, string, string, string, string];
   else return null;
   const h = resto.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([aApP]\.?\s*[mM]\.?)?$/);
@@ -59,8 +66,32 @@ export function fechaHoraIso(fecha: string, hora = '', offset = '-05:00'): strin
   if (h[4]) hh = (hh % 12) + (pm ? 12 : 0);
   const p2 = (n: string | number) => String(n).padStart(2, '0');
   const iso = `${a}-${p2(m)}-${p2(d)}T${p2(hh)}:${h[2]}:${h[3] ?? '00'}${offset}`;
+  if (Number(m) < 1 || Number(m) > 12 || Number(d) < 1 || Number(d) > 31 || hh > 23 || Number(h[2]) > 59)
+    return null;
   const fechaObj = new Date(iso);
   return Number.isNaN(fechaObj.getTime()) ? null : fechaObj.toISOString();
+}
+
+/** Orden de día y mes en fechas con barras: 16/11/2026 (dmy, Colombia) o 11/16/2026 (mdy, Excel en inglés). */
+export type OrdenFecha = 'dmy' | 'mdy';
+
+/**
+ * Deduce el orden de las fechas mirando los valores: si el primer número pasa de 12 es día; si el segundo, es mes/día.
+ * Si todas son ambiguas (día ≤ 12) se asume día/mes, el formato de Colombia.
+ */
+export function detectarOrdenFecha(valores: string[]): OrdenFecha {
+  for (const v of valores) {
+    const m = v.trim().match(/^(\d{1,2})[/-](\d{1,2})[/-]\d{4}/);
+    if (!m) continue;
+    if (Number(m[1]) > 12) return 'dmy';
+    if (Number(m[2]) > 12) return 'mdy';
+  }
+  return 'dmy';
+}
+
+/** Identifica un formato de archivo por sus encabezados, para recordar la asignación de columnas. */
+export function firmaCabecera(cabecera: string[]): string {
+  return cabecera.map(normal).join('|');
 }
 
 export interface Asignacion {
@@ -71,6 +102,7 @@ export interface Asignacion {
   hora: number;
   /** -1 si no hay columna de novedad. */
   novedad: number;
+  orden_fecha: OrdenFecha;
 }
 
 /**
@@ -84,8 +116,8 @@ export function indiceCabecera(filas: string[][]): number {
 
 const normal = (t: string) => t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').trim();
 
-/** Adivina la asignación por el nombre de las columnas; el usuario puede corregirla. */
-export function adivinarAsignacion(cabecera: string[]): Asignacion {
+/** Adivina la asignación por el nombre de las columnas (y el orden de fecha por los datos); el usuario puede corregirla. */
+export function adivinarAsignacion(cabecera: string[], datos: string[][] = []): Asignacion {
   const nombres = cabecera.map(normal);
   // Primero coincidencia exacta, luego parcial, en el orden de preferencia de las claves.
   const buscar = (...claves: string[]) => {
@@ -109,6 +141,7 @@ export function adivinarAsignacion(cabecera: string[]): Asignacion {
     fecha,
     hora: hora >= 0 && hora !== fecha ? hora : -1,
     novedad: buscar('nomcausa', 'novedad', 'observacion', 'comentario'),
+    orden_fecha: detectarOrdenFecha(fecha >= 0 ? datos.map((f) => f[fecha] ?? '') : []),
   };
 }
 
@@ -154,8 +187,13 @@ export function convertirFilas(filas: string[][], a: Asignacion, offset = '-05:0
   filas.forEach((f, i) => {
     const fila = i + 2; // +1 por la cabecera, +1 porque las hojas cuentan desde 1
     const codigo = f[a.transportador]?.trim();
-    const baldes = Number((f[a.baldes] ?? '').replace(/\./g, '').replace(',', '.'));
-    const iso = fechaHoraIso(f[a.fecha] ?? '', a.hora >= 0 ? (f[a.hora] ?? '') : '', offset);
+    // Admite separador de miles ('1.234') y decimales en cero ('12,0' o '12.0').
+    const baldesTexto = (f[a.baldes] ?? '')
+      .trim()
+      .replace(/[.,]0{1,2}$/, '')
+      .replace(/\./g, '');
+    const baldes = baldesTexto === '' ? NaN : Number(baldesTexto);
+    const iso = fechaHoraIso(f[a.fecha] ?? '', a.hora >= 0 ? (f[a.hora] ?? '') : '', offset, a.orden_fecha);
     if (!codigo) return errores.push({ fila, motivo: 'Sin código de transportador' });
     if (!Number.isInteger(baldes) || baldes < 0)
       return errores.push({ fila, motivo: 'Baldes no es un número entero' });

@@ -4,6 +4,12 @@ import { sedeConsulta } from '../app';
 import { enTransaccion, type Cliente } from '../db';
 import { emparejar, VENTANA_EMPAREJAR_MIN } from '../emparejar';
 
+/** Código de transportador comparable: sin espacios, en mayúsculas y sin ceros a la izquierda. */
+export function normalizarCodigo(codigo: string): string {
+  const t = codigo.trim().toUpperCase();
+  return t.replace(/^0+(?=.)/, '');
+}
+
 export async function rutasLecturas(app: FastifyInstance) {
   // Importa lecturas del sistema de código de barras de poscosecha (archivo exportado, ya interpretado en la app)
   // y las empareja con los viajes despachados. Reimportar el mismo archivo no duplica lecturas.
@@ -19,14 +25,20 @@ export async function rutasLecturas(app: FastifyInstance) {
 
       return enTransaccion(app.db, async (c): Promise<ResultadoImportacion> => {
         const codigos = [...new Set(lote.data.lecturas.map((l) => l.codigo_transportador))];
-        const mapa = new Map(
+        // El código se compara sin ceros a la izquierda ni mayúsculas: Excel suele quitar los ceros
+        // ("00001234" → "1234") al abrir y volver a guardar el archivo.
+        const porCodigo = new Map(
           (
             await c.query<{ codigo_barras: string; id: number }>(
-              `SELECT codigo_barras, id FROM usuario
-               WHERE sede_id = $1 AND codigo_barras IN (SELECT v FROM OPENJSON($2) WITH (v NVARCHAR(40) '$'))`,
-              [sede, codigos],
+              'SELECT codigo_barras, id FROM usuario WHERE sede_id = $1 AND codigo_barras IS NOT NULL',
+              [sede],
             )
-          ).rows.map((r) => [r.codigo_barras, r.id]),
+          ).rows.map((r) => [normalizarCodigo(r.codigo_barras), r.id]),
+        );
+        const mapa = new Map(
+          codigos
+            .filter((k) => porCodigo.has(normalizarCodigo(k)))
+            .map((k) => [k, porCodigo.get(normalizarCodigo(k))!]),
         );
 
         // Se envían todas las lecturas en un solo parámetro JSON: una consulta en vez de miles.

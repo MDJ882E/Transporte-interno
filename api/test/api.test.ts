@@ -306,11 +306,13 @@ describe.skipIf(!url)('API con base de datos', () => {
           novedad: 'Un balde con tallo corto',
         },
         { codigo_transportador: 'T999', baldes: 5, ocurrido_en: hace(20), novedad: null },
+        // Excel puede agregar o quitar ceros a la izquierda: se reconoce igual.
+        { codigo_transportador: '0t113', baldes: 0, ocurrido_en: hace(200), novedad: null },
       ],
     };
     const imp = await pedir('110', 'POST', '/api/lecturas', lecturas);
     expect(imp.statusCode).toBe(200);
-    expect(imp.json()).toMatchObject({ leidas: 2, nuevas: 2, emparejadas: 1, sin_transportador: ['T999'] });
+    expect(imp.json()).toMatchObject({ leidas: 3, nuevas: 3, emparejadas: 1, sin_transportador: ['T999'] });
 
     // Reimportar el mismo archivo no duplica.
     expect((await pedir('110', 'POST', '/api/lecturas', lecturas)).json()).toMatchObject({

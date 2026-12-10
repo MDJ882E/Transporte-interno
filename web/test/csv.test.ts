@@ -3,7 +3,9 @@ import {
   adivinarAsignacion,
   agruparLlegadas,
   convertirFilas,
+  detectarOrdenFecha,
   fechaHoraIso,
+  firmaCabecera,
   indiceCabecera,
   parsearCsv,
 } from '../src/lib/csv';
@@ -44,7 +46,7 @@ describe('asignación y conversión', () => {
   const a = adivinarAsignacion(cab!);
 
   it('adivina las columnas por su nombre', () => {
-    expect(a).toEqual({ transportador: 2, baldes: 3, fecha: 0, hora: 1, novedad: 4 });
+    expect(a).toEqual({ transportador: 2, baldes: 3, fecha: 0, hora: 1, novedad: 4, orden_fecha: 'dmy' });
   });
 
   it('convierte filas válidas y reporta las malas con su número de fila', () => {
@@ -66,7 +68,7 @@ describe('asignación y conversión', () => {
 
 it('reconoce las columnas del sistema de poscosecha', () => {
   const a = adivinarAsignacion(['fecdev', 'hora', 'empleado', 'nombre', 'causa1', 'nomcausa', 'Baldes']);
-  expect(a).toEqual({ transportador: 2, baldes: 6, fecha: 0, hora: 1, novedad: 5 });
+  expect(a).toEqual({ transportador: 2, baldes: 6, fecha: 0, hora: 1, novedad: 5, orden_fecha: 'dmy' });
 });
 
 // Estructura del informe de detalle del sistema de poscosecha, con datos FICTICIOS.
@@ -89,7 +91,7 @@ describe('informe de detalle de poscosecha', () => {
   it('salta el título y usa registro (fecha y hora), empleado y ramos', () => {
     expect(indiceCabecera(todas)).toBe(1);
     expect(filas[0]![0]).toBe('consec');
-    expect(a).toEqual({ transportador: 2, baldes: 4, fecha: 5, hora: -1, novedad: 7 });
+    expect(a).toEqual({ transportador: 2, baldes: 4, fecha: 5, hora: -1, novedad: 7, orden_fecha: 'dmy' });
   });
 
   it('une filas seguidas del mismo transportador en una llegada', () => {
@@ -115,5 +117,38 @@ describe('informe de detalle de poscosecha', () => {
         novedad: null,
       },
     ]);
+  });
+});
+
+describe('formatos del archivo definitivo', () => {
+  it('detecta mes/día cuando el segundo número pasa de 12 y día/mes por defecto', () => {
+    expect(detectarOrdenFecha(['11/05/2026 7:00', '11/16/2026 7:05'])).toBe('mdy');
+    expect(detectarOrdenFecha(['16/11/2026 7:05'])).toBe('dmy');
+    expect(detectarOrdenFecha(['05/11/2026 7:05'])).toBe('dmy');
+    expect(fechaHoraIso('11/16/2026 7:05:00 a. m.', '', '-05:00', 'mdy')).toBe('2026-11-16T12:05:00.000Z');
+    expect(fechaHoraIso('16/11/2026 7:05', '', '-05:00', 'mdy')).toBeNull();
+  });
+
+  it('adivina el orden de fecha con los datos', () => {
+    const a = adivinarAsignacion(['empleado', 'ramos', 'registro'], [['1', '2', '11/16/2026 07:05']]);
+    expect(a.orden_fecha).toBe('mdy');
+  });
+
+  it('acepta baldes con decimales en cero y miles con punto', () => {
+    const a = adivinarAsignacion(['empleado', 'ramos', 'registro']);
+    const r = convertirFilas(
+      [
+        ['00001234', '12,0', '16/11/2026 07:05'],
+        ['00001234', '1.000', '16/11/2026 07:06'],
+        ['00001234', '2,5', '16/11/2026 07:07'],
+      ],
+      a,
+    );
+    expect(r.lecturas.map((l) => l.baldes)).toEqual([12, 1000]);
+    expect(r.errores).toEqual([{ fila: 4, motivo: 'Baldes no es un número entero' }]);
+  });
+
+  it('identifica el formato por los encabezados sin importar tildes ni mayúsculas', () => {
+    expect(firmaCabecera(['Empleado', 'Código'])).toBe(firmaCabecera(['empleado', 'codigo ']));
   });
 });

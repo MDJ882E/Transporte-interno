@@ -57,3 +57,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validar plantilla Bicep
         run: az bicep build --file infra/azure/main.bicep --stdout > /dev/null
+      - name: Revisar scripts de despliegue
+        run: shellcheck infra/azure/*.sh scripts/*.sh

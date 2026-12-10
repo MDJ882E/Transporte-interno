@@ -7,12 +7,32 @@ import {
   adivinarAsignacion,
   agruparLlegadas,
   convertirFilas,
+  firmaCabecera,
   indiceCabecera,
   parsearCsv,
   type Asignacion,
 } from '../lib/csv';
 
-const CAMPOS: { clave: keyof Asignacion; texto: string; opcional?: boolean }[] = [
+/** La asignación confirmada se recuerda en este equipo para el mismo formato de archivo. */
+const claveAsignacion = (cabecera: string[]) => `asignacion-lecturas:${firmaCabecera(cabecera)}`;
+function asignacionGuardada(cabecera: string[]): Asignacion | null {
+  try {
+    const t = localStorage.getItem(claveAsignacion(cabecera));
+    const a = t ? (JSON.parse(t) as Asignacion) : null;
+    return a && a.transportador < cabecera.length && a.fecha < cabecera.length ? a : null;
+  } catch {
+    return null;
+  }
+}
+function recordarAsignacion(cabecera: string[], a: Asignacion) {
+  try {
+    localStorage.setItem(claveAsignacion(cabecera), JSON.stringify(a));
+  } catch {
+    /* sin almacenamiento: se vuelve a adivinar la próxima vez */
+  }
+}
+
+const CAMPOS: { clave: Exclude<keyof Asignacion, 'orden_fecha'>; texto: string; opcional?: boolean }[] = [
   { clave: 'transportador', texto: 'Código del transportador' },
   { clave: 'baldes', texto: 'Baldes' },
   { clave: 'fecha', texto: 'Fecha (o fecha y hora)' },
@@ -26,6 +46,7 @@ export function ImportarLecturas(props: { sesion: Sesion; maestros: Maestros }) 
   const [archivo, setArchivo] = useState<string | null>(null);
   const [filas, setFilas] = useState<string[][]>([]);
   const [asignacion, setAsignacion] = useState<Asignacion | null>(null);
+  const [recordada, setRecordada] = useState(false);
   const [resultado, setResultado] = useState<ResultadoImportacion | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -61,7 +82,9 @@ export function ImportarLecturas(props: { sesion: Sesion; maestros: Maestros }) 
     }
     setArchivo(f.name);
     setFilas(f2);
-    setAsignacion(adivinarAsignacion(f2[0]!));
+    const guardada = asignacionGuardada(f2[0]!);
+    setRecordada(Boolean(guardada));
+    setAsignacion(guardada ?? adivinarAsignacion(f2[0]!, f2.slice(1, 200)));
   }
 
   async function enviar() {
@@ -90,6 +113,7 @@ export function ImportarLecturas(props: { sesion: Sesion; maestros: Maestros }) 
         total.sin_transportador = [...new Set([...total.sin_transportador, ...r.sin_transportador])];
       }
       setResultado(total);
+      if (asignacion) recordarAsignacion(cabecera, asignacion);
     } catch (e) {
       setError(e instanceof ErrorApi ? e.message : 'No se pudo importar.');
     } finally {
@@ -130,6 +154,11 @@ export function ImportarLecturas(props: { sesion: Sesion; maestros: Maestros }) 
       {asignacion && (
         <section className="tarjeta pila">
           <h2>¿Qué columna es cada dato?</h2>
+          {recordada && (
+            <p className="suave pequeno">
+              Se usó la asignación de la última importación con este mismo formato de archivo.
+            </p>
+          )}
           {CAMPOS.map((c) => (
             <label key={c.clave}>
               {c.texto}
@@ -146,6 +175,18 @@ export function ImportarLecturas(props: { sesion: Sesion; maestros: Maestros }) 
               </select>
             </label>
           ))}
+          <label>
+            Formato de la fecha
+            <select
+              value={asignacion.orden_fecha}
+              onChange={(e) =>
+                setAsignacion({ ...asignacion, orden_fecha: e.target.value as Asignacion['orden_fecha'] })
+              }
+            >
+              <option value="dmy">Día/mes/año (16/11/2026)</option>
+              <option value="mdy">Mes/día/año (11/16/2026)</option>
+            </select>
+          </label>
           <label>
             Unir lecturas del mismo transportador separadas por hasta (min)
             <input
