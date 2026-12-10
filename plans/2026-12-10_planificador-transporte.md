@@ -185,6 +185,7 @@ Rama: `claude/project-thread-d0rh67`, desde `mvp-olas` (PR #1). El PR apunta a `
 ### Modificados
 
 - `shared/src/dominio.ts`: al final, `PlanBloqueSchema`, `PlanDiaSchema` (zod; cantidades ≥ 0, cortadores enteros 0–200, horas `HH:MM`, equipos 0–20 o null, máximo 300 filas), `FilasArchivoSchema` (máximo 5.000 filas, `vista_previa` opcional), `ParametrosSedeSchema` (PATCH de parámetros), `RestaurarSchema` (`version_id`, `motivo`) y las interfaces `ResultadoPlan`, `ViajeSimulado`, `PlanFrenteReal`, `Alerta`.
+- `web/src/demo/servidor.ts` (agregado en `mvp-olas` en 1f08d85, "Modo demo sin servidor"): simula la API en el navegador y responde 404 "Función no disponible en la demo" a rutas que no conoce. Agregar ahí respuestas ficticias para `GET /api/plan`, `GET /api/plan/semana`, `GET /api/plan/historial` y `GET /api/plan/parametros` (solo lectura), para que la pantalla "Plan del día" se vea en la demo; las rutas de escritura pueden seguir con el 404 de la demo.
 - `api/src/app.ts`: registrar `rutasPlanificacion` después de `rutasCorrecciones`.
 - `web/src/App.tsx`: agregar `'plan'` al tipo `Vista` y a `NOMBRE_VISTA` ("Plan del día"), y a `VISTAS` de `jefe_sede` (después de `tablero`), `admin`, `gerencia` y `lider_corte`.
 - `api/test/api.test.ts`: casos de integración (abajo).
