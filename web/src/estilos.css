@@ -132,3 +132,29 @@ ul.lista-viajes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8
 .etiqueta.peligro { background: var(--rojo-claro); color: var(--rojo); }
 input.cambiado { border-color: var(--ambar); background: var(--ambar-claro); }
 .campo { display: grid; gap: 4px; }
+
+/* Aviso de la demo con datos ficticios (solo en la compilación demo). */
+.aviso-demo {
+  background: #fff4d6;
+  border-bottom: 1px solid #e0c46c;
+  color: #3d3000;
+  font-size: 14px;
+  padding: 6px 12px;
+}
+.aviso-demo summary {
+  cursor: pointer;
+  font-weight: 600;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+.aviso-demo table {
+  border-collapse: collapse;
+  margin: 4px 0;
+}
+.aviso-demo td {
+  padding: 2px 10px 2px 0;
+}
+.aviso-demo button {
+  margin: 4px 0 6px;
+}
