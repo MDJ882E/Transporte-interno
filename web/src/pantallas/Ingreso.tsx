@@ -24,7 +24,13 @@ export function Ingreso(props: { alIngresar: (s: Sesion) => void }) {
   return (
     <main className="contenedor pila" style={{ paddingTop: 48 }}>
       <div className="pila" style={{ textAlign: 'center' }}>
-        <img src="/icono.svg" alt="" width={72} height={72} style={{ margin: '0 auto' }} />
+        <img
+          src={`${import.meta.env.BASE_URL}icono.svg`}
+          alt=""
+          width={72}
+          height={72}
+          style={{ margin: '0 auto' }}
+        />
         <h1>Transporte interno</h1>
         <p className="suave">Ingrese con su documento y su PIN.</p>
       </div>

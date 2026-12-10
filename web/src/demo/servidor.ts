@@ -1,0 +1,1373 @@
+// Servidor simulado para la demo: atiende /api/* dentro del navegador, con datos FICTICIOS guardados
+// en este navegador. Reproduce las reglas principales de la API (permisos por rol, validaciones,
+// emparejamiento de lecturas, correcciones con historial e indicadores) para probar la app sin servidor.
+// No se usa en producción: solo entra en la compilación con `vite build --mode demo`.
+import {
+  EVENTOS_VIAJE,
+  LoteLecturasSchema,
+  LoteSyncSchema,
+  ROLES,
+  ROLES_GLOBALES,
+  type Indicadores,
+  type Maestros,
+  type Operacion,
+  type ResultadoImportacion,
+  type ResultadoSync,
+  type Rol,
+  type TipoEvento,
+} from '@shared/dominio';
+import { calcularIndicadores, type ViajeEntrada } from '../../../api/src/indicadores';
+import { emparejar, VENTANA_EMPAREJAR_MIN } from '../../../api/src/emparejar';
+
+/** Igual que en la API: sin ceros a la izquierda ni minúsculas. */
+const normalizarCodigo = (c: string) =>
+  c
+    .trim()
+    .toUpperCase()
+    .replace(/^0+(?=.)/, '');
+
+const OFFSET = '-05:00';
+const OFFSET_MS = -5 * 3_600_000;
+const CLAVE = 'transporte-demo-v1';
+
+type Medio = 'cable_via' | 'tractor';
+interface Sede {
+  id: string;
+  nombre: string;
+  medio: Medio;
+  horas_jornada: number;
+  min_cargue_estandar: number;
+  min_descargue_estandar: number;
+}
+interface Usuario {
+  id: number;
+  documento: string;
+  nombre: string;
+  rol: Rol;
+  sede_id: string | null;
+  pin: string;
+  codigo_barras: string | null;
+  activo: boolean;
+}
+interface Punto {
+  id: number;
+  sede_id: string;
+  codigo: string;
+  nombre: string;
+  tipo: 'bloque' | 'poscosecha';
+  activo: boolean;
+}
+interface Recurso {
+  id: number;
+  sede_id: string;
+  codigo: string;
+  tipo: string;
+  capacidad: number | null;
+  activo: boolean;
+}
+interface Viaje {
+  id: string;
+  sede_id: string;
+  transportador_id: number;
+  recurso_id: number | null;
+  llamado_id: string | null;
+  origen_id: number;
+  destino_id: number;
+  producto: string;
+  cantidad: number;
+  unidad: string;
+  creado_en: string;
+  anulado: boolean;
+  eventos: Partial<Record<TipoEvento, string>>;
+  /** Eventos que vienen de una lectura de poscosecha (se quitan si la lectura se libera). */
+  desde_lectura: TipoEvento[];
+  contenido: { cuenta: string; baldes: number }[];
+}
+interface Llamado {
+  id: string;
+  sede_id: string;
+  bloque_id: number;
+  producto: string;
+  cantidad_estimada: number;
+  estado: 'pendiente' | 'asignado' | 'atendido' | 'cancelado';
+  creado_en: string;
+  creado_por: number;
+  asignado_a: number | null;
+}
+interface Intervalo {
+  id: string;
+  sede_id: string;
+  usuario_id: number;
+  inicio: string;
+  fin: string | null;
+}
+interface Falla extends Intervalo {
+  recurso_id: number | null;
+  punto_id: number | null;
+  tipo: string;
+  descripcion: string | null;
+}
+interface Recibo {
+  id: string;
+  viaje_id: string;
+  ocurrido_en: string;
+  cantidad: number;
+  novedad: string | null;
+}
+interface Lectura {
+  id: number;
+  sede_id: string;
+  codigo: string;
+  transportador_id: number | null;
+  baldes: number;
+  ocurrido_en: string;
+  novedad: string | null;
+  viaje_id: string | null;
+}
+interface Cambio {
+  id: number;
+  sede_id: string;
+  tabla: 'viaje' | 'recurso';
+  registro_id: string;
+  accion: string;
+  antes: unknown;
+  despues: unknown;
+  motivo: string | null;
+  usuario_id: number;
+  en: string;
+}
+interface Estado {
+  sedes: Sede[];
+  usuarios: Usuario[];
+  puntos: Punto[];
+  distancias: { origen_id: number; destino_id: number; metros: number; ciclo_estandar_min: number }[];
+  recursos: Recurso[];
+  cuentas: { codigo: string; nombre: string; activo: boolean }[];
+  viajes: Viaje[];
+  llamados: Llamado[];
+  turnos: (Intervalo & { recurso_id: number | null })[];
+  esperas: (Intervalo & { causa: string })[];
+  fallas: Falla[];
+  recibos: Recibo[];
+  lecturas: Lectura[];
+  cambios: Cambio[];
+  ops: string[];
+  sec: number;
+}
+
+const CAUSAS = [
+  ['flor_no_lista', 'Flor no lista'],
+  ['cola_recibo', 'Cola en recibo'],
+  ['encuentro_via', 'Encuentro en la vía'],
+  ['cambio_agua', 'Cambio de agua'],
+  ['falla_equipo', 'Falla del equipo'],
+  ['pausa', 'Pausa personal'],
+  ['otra', 'Otra'],
+].map(([codigo, nombre]) => ({ codigo: codigo!, nombre: nombre! }));
+
+const TIPOS_FALLA = [
+  { codigo: 'cable_danado', nombre: 'Cable dañado', medio: 'cable_via' },
+  { codigo: 'garrucha_danada', nombre: 'Garrucha dañada', medio: 'cable_via' },
+  { codigo: 'tramo_bloqueado', nombre: 'Tramo bloqueado', medio: 'cable_via' },
+  { codigo: 'falla_mecanica', nombre: 'Falla mecánica', medio: 'tractor' },
+  { codigo: 'combustible', nombre: 'Sin combustible', medio: 'tractor' },
+  { codigo: 'via_mal_estado', nombre: 'Vía en mal estado', medio: 'tractor' },
+  { codigo: 'otra', nombre: 'Otra', medio: null },
+];
+
+const TIPOS_RECURSO: Record<Medio, string[]> = { cable_via: ['garrucha'], tractor: ['tractor', 'remolque'] };
+
+// ------------------------------------------------------------------ utilidades
+
+const uuid = () => crypto.randomUUID();
+const hoyLocal = () => new Date(Date.now() + OFFSET_MS).toISOString().slice(0, 10);
+const ventanaDia = (fecha: string) => {
+  const desde = new Date(`${fecha}T00:00:00${OFFSET}`).getTime();
+  return { desde, hasta: desde + 86_400_000 };
+};
+const t = (iso: string) => Date.parse(iso);
+const iso = (ms: number) => new Date(ms).toISOString();
+
+class Http extends Error {
+  constructor(
+    public estado: number,
+    mensaje: string,
+  ) {
+    super(mensaje);
+  }
+}
+class Rechazo extends Error {}
+
+// ------------------------------------------------------------------ datos iniciales (ficticios)
+
+function datosIniciales(): Estado {
+  const e: Estado = {
+    sedes: [
+      {
+        id: 'OL',
+        nombre: 'Olas',
+        medio: 'cable_via',
+        horas_jornada: 7,
+        min_cargue_estandar: 5,
+        min_descargue_estandar: 5,
+      },
+      {
+        id: 'MT',
+        nombre: 'Manantiales',
+        medio: 'cable_via',
+        horas_jornada: 7,
+        min_cargue_estandar: 5,
+        min_descargue_estandar: 5,
+      },
+      {
+        id: 'FE',
+        nombre: 'Caribe',
+        medio: 'tractor',
+        horas_jornada: 7,
+        min_cargue_estandar: 10,
+        min_descargue_estandar: 10,
+      },
+    ],
+    usuarios: [],
+    puntos: [],
+    distancias: [],
+    recursos: [],
+    cuentas: [
+      { codigo: 'C01', nombre: 'Cuenta demo 1', activo: true },
+      { codigo: 'C02', nombre: 'Cuenta demo 2', activo: true },
+      { codigo: 'C03', nombre: 'Cuenta demo 3', activo: true },
+    ],
+    viajes: [],
+    llamados: [],
+    turnos: [],
+    esperas: [],
+    fallas: [],
+    recibos: [],
+    lecturas: [],
+    cambios: [],
+    ops: [],
+    sec: 1,
+  };
+  const usuario = (
+    documento: string,
+    nombre: string,
+    rol: Rol,
+    sede: string | null,
+    codigo: string | null = null,
+  ) =>
+    e.usuarios.push({
+      id: Number(documento),
+      documento,
+      nombre,
+      rol,
+      sede_id: sede,
+      pin: '1234',
+      codigo_barras: codigo,
+      activo: true,
+    });
+  usuario('100', 'Administrador demo', 'admin', null);
+  usuario('101', 'Gerencia demo', 'gerencia', null);
+  usuario('110', 'Jefe Olas demo', 'jefe_sede', 'OL');
+  usuario('111', 'Anotador Olas demo', 'lider_corte', 'OL');
+  usuario('112', 'Recibidor Olas demo', 'recibidor', 'OL');
+  usuario('113', 'Transportador uno', 'transportador', 'OL', 'T113');
+  usuario('114', 'Transportador dos', 'transportador', 'OL', 'T114');
+  usuario('120', 'Jefe Caribe demo', 'jefe_sede', 'FE');
+  usuario('121', 'Anotador Caribe demo', 'lider_corte', 'FE');
+  usuario('122', 'Recibidor Caribe demo', 'recibidor', 'FE');
+  usuario('123', 'Tractorista uno', 'transportador', 'FE', 'T123');
+  usuario('124', 'Tractorista dos', 'transportador', 'FE', 'T124');
+
+  let pid = 1;
+  const punto = (sede: string, codigo: string, nombre: string, tipo: Punto['tipo']) => {
+    e.puntos.push({ id: pid, sede_id: sede, codigo, nombre, tipo, activo: true });
+    return pid++;
+  };
+  const distancia = (o: number, d: number, metros: number, velocidad: number, fijo: number) => {
+    const ciclo = Math.round((2 * metros) / velocidad + fijo);
+    e.distancias.push({ origen_id: o, destino_id: d, metros, ciclo_estandar_min: ciclo });
+    e.distancias.push({ origen_id: d, destino_id: o, metros, ciclo_estandar_min: ciclo });
+  };
+  // Olas: cable vía, dos poscosechas, cuatro bloques.
+  const p1 = punto('OL', 'POS1', 'Poscosecha Olas1', 'poscosecha');
+  const p2 = punto('OL', 'POS2', 'Poscosecha Olas2', 'poscosecha');
+  const bOL = [1, 2, 3, 4].map((n) => punto('OL', `B${n}`, `Bloque ${n}`, 'bloque'));
+  [300, 420, 600, 750].forEach((m, i) => distancia(bOL[i]!, p1, m, 55, 10));
+  [700, 560, 380, 250].forEach((m, i) => distancia(bOL[i]!, p2, m, 55, 10));
+  // Caribe: tractor, una poscosecha, cuatro bloques.
+  const pFE = punto('FE', 'POS', 'Poscosecha Caribe', 'poscosecha');
+  const bFE = [10, 11, 12, 13].map((n) => punto('FE', `B${n}`, `Bloque ${n}`, 'bloque'));
+  [900, 1300, 1700, 2100].forEach((m, i) => distancia(bFE[i]!, pFE, m, 200, 20));
+  // Manantiales: solo la estructura, sin movimiento.
+  punto('MT', 'POS', 'Poscosecha Manantiales', 'poscosecha');
+  punto('MT', 'B1', 'Bloque 1', 'bloque');
+
+  let rid = 1;
+  const recurso = (sede: string, codigo: string, tipo: string, capacidad: number | null) =>
+    e.recursos.push({ id: rid++, sede_id: sede, codigo, tipo, capacidad, activo: true });
+  ['G01', 'G02', 'G03'].forEach((c) => recurso('OL', c, 'garrucha', 1));
+  recurso('FE', 'TR1', 'tractor', null);
+  recurso('FE', 'TR2', 'tractor', null);
+  recurso('FE', 'RM1', 'remolque', 80);
+  recurso('FE', 'RM2', 'remolque', 80);
+
+  // Movimiento simulado del día: viajes con sus eventos hasta la hora actual.
+  const ahora = Date.now();
+  const inicio = ventanaDia(hoyLocal()).desde + (6 * 60 + 30) * 60_000;
+  const simular = (
+    sede: string,
+    transportadores: number[],
+    bloques: number[],
+    destino: (b: number) => number,
+    porViaje: number,
+  ) => {
+    transportadores.forEach((tr, k) => {
+      let reloj = inicio + k * 12 * 60_000;
+      for (let n = 0; n < 14; n++) {
+        const b = bloques[(n + k) % bloques.length]!;
+        const d = destino(b);
+        const ciclo = e.distancias.find((x) => x.origen_id === b && x.destino_id === d)!.ciclo_estandar_min;
+        const variacion = ((n * 7 + k * 5) % 9) - 3; // minutos de más o de menos, determinístico
+        const llegada = reloj;
+        const salida = llegada + (porViaje + Math.max(0, variacion)) * 60_000;
+        const destinoEn = salida + (ciclo / 2) * 60_000;
+        if (destinoEn > ahora - 5 * 60_000 || llegada > inicio + 6.5 * 3_600_000) break;
+        const v: Viaje = {
+          id: uuid(),
+          sede_id: sede,
+          transportador_id: tr,
+          recurso_id: null,
+          llamado_id: null,
+          origen_id: b,
+          destino_id: d,
+          producto: 'flor',
+          cantidad: 0,
+          unidad: 'balde',
+          creado_en: iso(llegada - 60_000),
+          anulado: false,
+          eventos: { llegada_bloque: iso(llegada), salida_bloque: iso(salida) },
+          desde_lectura: [],
+          contenido: [],
+        };
+        const baldes = sede === 'FE' ? 60 + ((n * 11 + k * 3) % 21) : 14 + ((n + k) % 5);
+        const c1 = Math.round(baldes * 0.6);
+        v.contenido = [
+          { cuenta: 'C01', baldes: c1 },
+          { cuenta: n % 2 ? 'C02' : 'C03', baldes: baldes - c1 },
+        ];
+        v.cantidad = baldes;
+        e.viajes.push(v);
+        // Lectura del código de barras en poscosecha (se omite una para mostrar un viaje sin recibir).
+        if (!(k === 1 && n === 2)) {
+          const lectura: Lectura = {
+            id: e.sec++,
+            sede_id: sede,
+            codigo: e.usuarios.find((u) => u.id === tr)!.codigo_barras!,
+            transportador_id: tr,
+            baldes: n === 4 && k === 0 ? baldes - 1 : baldes,
+            ocurrido_en: iso(destinoEn),
+            novedad: null,
+            viaje_id: null,
+          };
+          e.lecturas.push(lectura);
+        }
+        reloj = llegada + (ciclo + Math.max(0, variacion)) * 60_000;
+      }
+    });
+  };
+  simular('OL', [113, 114], bOL, (b) => (bOL.indexOf(b) < 2 ? p1 : p2), 5);
+  simular('FE', [123, 124], bFE, () => pFE, 12);
+  for (const s of ['OL', 'FE']) emparejarPendientes(e, s, 0, Date.now() + 60_000, 112);
+
+  // Un llamado pendiente en cada sede y una falla abierta en Olas.
+  e.llamados.push({
+    id: uuid(),
+    sede_id: 'OL',
+    bloque_id: bOL[2]!,
+    producto: 'flor',
+    cantidad_estimada: 16,
+    estado: 'pendiente',
+    creado_en: iso(ahora - 8 * 60_000),
+    creado_por: 111,
+    asignado_a: null,
+  });
+  e.llamados.push({
+    id: uuid(),
+    sede_id: 'FE',
+    bloque_id: bFE[1]!,
+    producto: 'flor',
+    cantidad_estimada: 70,
+    estado: 'pendiente',
+    creado_en: iso(ahora - 15 * 60_000),
+    creado_por: 121,
+    asignado_a: null,
+  });
+  e.fallas.push({
+    id: uuid(),
+    sede_id: 'OL',
+    usuario_id: 113,
+    recurso_id: 3,
+    punto_id: null,
+    tipo: 'garrucha_danada',
+    descripcion: 'Rueda con juego (dato de ejemplo)',
+    inicio: iso(ahora - 50 * 60_000),
+    fin: null,
+  });
+  return e;
+}
+
+// ------------------------------------------------------------------ persistencia en el navegador
+
+let memoria: Estado | null = null;
+
+function cargar(): Estado {
+  if (memoria) return memoria;
+  try {
+    const guardado = localStorage.getItem(CLAVE);
+    if (guardado) {
+      const e = JSON.parse(guardado) as Estado & { dia?: string };
+      if (e.dia === hoyLocal()) return (memoria = e);
+    }
+  } catch {
+    /* sin almacenamiento: se trabaja en memoria */
+  }
+  memoria = datosIniciales();
+  persistir();
+  return memoria;
+}
+
+function persistir() {
+  try {
+    localStorage.setItem(CLAVE, JSON.stringify({ ...memoria, dia: hoyLocal() }));
+  } catch {
+    /* sin almacenamiento */
+  }
+}
+
+export function reiniciarDemo() {
+  memoria = datosIniciales();
+  persistir();
+}
+
+// ------------------------------------------------------------------ reglas compartidas
+
+function emparejarPendientes(e: Estado, sede: string, desde: number, hasta: number, usuarioId: number) {
+  void usuarioId;
+  const pendientes = e.lecturas.filter(
+    (l) =>
+      l.sede_id === sede &&
+      !l.viaje_id &&
+      l.transportador_id !== null &&
+      t(l.ocurrido_en) >= desde &&
+      t(l.ocurrido_en) <= hasta,
+  );
+  const conLectura = new Set(e.lecturas.map((l) => l.viaje_id).filter(Boolean));
+  const abiertos = e.viajes
+    .filter(
+      (v) =>
+        v.sede_id === sede &&
+        !v.anulado &&
+        v.eventos.salida_bloque &&
+        t(v.eventos.salida_bloque) >= desde - VENTANA_EMPAREJAR_MIN * 60_000 &&
+        t(v.eventos.salida_bloque) <= hasta &&
+        !v.eventos.llegada_destino &&
+        !conLectura.has(v.id),
+    )
+    .map((v) => ({
+      id: v.id,
+      transportador_id: v.transportador_id,
+      salida_bloque: new Date(v.eventos.salida_bloque!),
+    }));
+  const pares = emparejar(
+    abiertos,
+    pendientes.map((l) => ({
+      clave: l.id,
+      transportador_id: l.transportador_id!,
+      ocurrido_en: new Date(l.ocurrido_en),
+    })),
+  );
+  for (const [clave, viajeId] of pares) {
+    const l = pendientes.find((x) => x.id === clave)!;
+    const v = e.viajes.find((x) => x.id === viajeId)!;
+    l.viaje_id = viajeId;
+    if (!v.eventos.llegada_destino) {
+      v.eventos.llegada_destino = l.ocurrido_en;
+      v.desde_lectura = [...v.desde_lectura, 'llegada_destino'];
+    }
+    if (!e.recibos.some((r) => r.viaje_id === viajeId))
+      e.recibos.push({
+        id: uuid(),
+        viaje_id: viajeId,
+        ocurrido_en: l.ocurrido_en,
+        cantidad: l.baldes,
+        novedad: l.novedad,
+      });
+  }
+  return { pendientes: pendientes.length, emparejadas: pares.size };
+}
+
+function nombre(e: Estado, id: number | null) {
+  return e.usuarios.find((u) => u.id === id)?.nombre ?? '';
+}
+function punto(e: Estado, id: number) {
+  return e.puntos.find((p) => p.id === id);
+}
+function ciclo(e: Estado, o: number, d: number) {
+  return e.distancias.find((x) => x.origen_id === o && x.destino_id === d)?.ciclo_estandar_min ?? null;
+}
+
+function viajesDelDia(e: Estado, sede: string, fecha: string, transportador?: number, anulados = false) {
+  const { desde, hasta } = ventanaDia(fecha);
+  return e.viajes
+    .filter(
+      (v) =>
+        v.sede_id === sede &&
+        t(v.creado_en) >= desde &&
+        t(v.creado_en) < hasta &&
+        (anulados || !v.anulado) &&
+        (transportador === undefined || v.transportador_id === transportador),
+    )
+    .sort((a, b) => t(b.creado_en) - t(a.creado_en))
+    .map((v) => ({
+      id: v.id,
+      transportador: nombre(e, v.transportador_id),
+      transportador_id: v.transportador_id,
+      origen: punto(e, v.origen_id)?.nombre ?? '',
+      origen_id: v.origen_id,
+      destino: punto(e, v.destino_id)?.nombre ?? '',
+      destino_id: v.destino_id,
+      producto: v.producto,
+      cantidad: v.cantidad,
+      unidad: v.unidad,
+      llamado_id: v.llamado_id,
+      creado_en: v.creado_en,
+      eventos: { ...v.eventos },
+      recibido: e.recibos.some((r) => r.viaje_id === v.id),
+      anulado: v.anulado,
+      contenido: v.contenido,
+    }));
+}
+
+function indicadores(e: Estado, sede: string, fecha: string): Indicadores | null {
+  const s = e.sedes.find((x) => x.id === sede);
+  if (!s) return null;
+  const { desde, hasta } = ventanaDia(fecha);
+  const enDia = (inicio: string, fin: string | null) => t(inicio) < hasta && (fin === null || t(fin) > desde);
+  const viajes = e.viajes.filter(
+    (v) => v.sede_id === sede && !v.anulado && t(v.creado_en) >= desde && t(v.creado_en) < hasta,
+  );
+  const entrada: ViajeEntrada[] = viajes.map((v) => ({
+    id: v.id,
+    transportador_id: v.transportador_id,
+    bloque: punto(e, v.origen_id)?.nombre ?? '',
+    llamado_creado_en: v.llamado_id
+      ? new Date(e.llamados.find((l) => l.id === v.llamado_id)?.creado_en ?? v.creado_en)
+      : null,
+    ciclo_estandar_min: ciclo(e, v.origen_id, v.destino_id),
+    eventos: Object.fromEntries(Object.entries(v.eventos).map(([k, x]) => [k, new Date(x)])),
+  }));
+  const ids = new Set(viajes.map((v) => v.id));
+  return calcularIndicadores(
+    {
+      sede_id: sede,
+      fecha,
+      min_cargue_estandar: s.min_cargue_estandar,
+      min_descargue_estandar: s.min_descargue_estandar,
+      horas_jornada: s.horas_jornada,
+      ventana_inicio: new Date(desde),
+      ventana_fin: new Date(hasta),
+      ahora: new Date(),
+    },
+    entrada,
+    e.turnos
+      .filter((x) => x.sede_id === sede && enDia(x.inicio, x.fin))
+      .map((x) => ({
+        usuario_id: x.usuario_id,
+        inicio: new Date(x.inicio),
+        fin: x.fin ? new Date(x.fin) : null,
+      })),
+    e.fallas
+      .filter((f) => f.sede_id === sede && f.recurso_id !== null && enDia(f.inicio, f.fin))
+      .map((f) => ({ inicio: new Date(f.inicio), fin: f.fin ? new Date(f.fin) : null })),
+    e.recursos.filter((r) => r.sede_id === sede && r.activo).length,
+    {
+      baldes_anotados: viajes.reduce((a, v) => a + v.contenido.reduce((b, c) => b + c.baldes, 0), 0),
+      baldes_recibidos: e.lecturas
+        .filter((l) => l.viaje_id && ids.has(l.viaje_id))
+        .reduce((a, l) => a + l.baldes, 0),
+      lecturas_sin_emparejar: e.lecturas.filter(
+        (l) => l.sede_id === sede && !l.viaje_id && t(l.ocurrido_en) >= desde && t(l.ocurrido_en) < hasta,
+      ).length,
+    },
+  );
+}
+
+// ------------------------------------------------------------------ operaciones capturadas en el teléfono
+
+const PERMISOS: Record<Operacion['tipo'], readonly Rol[]> = {
+  turno_inicio: ['transportador', 'jefe_sede'],
+  turno_fin: ['transportador', 'jefe_sede'],
+  viaje: ['transportador', 'lider_corte', 'jefe_sede'],
+  evento: ['transportador', 'lider_corte', 'jefe_sede'],
+  contenido: ['transportador', 'lider_corte', 'jefe_sede'],
+  espera_inicio: ['transportador', 'jefe_sede'],
+  espera_fin: ['transportador', 'jefe_sede'],
+  llamado: ['lider_corte', 'jefe_sede'],
+  llamado_cancelar: ['lider_corte', 'jefe_sede'],
+  recibo: ['recibidor', 'jefe_sede'],
+  falla: ['transportador', 'lider_corte', 'recibidor', 'jefe_sede'],
+  falla_fin: ['transportador', 'lider_corte', 'recibidor', 'jefe_sede'],
+};
+
+function validarHora(h: string) {
+  const x = t(h);
+  if (x > Date.now() + 10 * 60_000)
+    throw new Rechazo('La hora del teléfono está adelantada; revise la hora del equipo.');
+  if (x < Date.now() - 72 * 3_600_000)
+    throw new Rechazo('Registro con más de 72 horas; debe corregirlo el jefe de sede.');
+}
+
+function exigirPunto(e: Estado, id: number, sede: string) {
+  if (!e.puntos.some((p) => p.id === id && p.sede_id === sede && p.activo))
+    throw new Rechazo(`El punto ${id} no pertenece a la sede.`);
+}
+
+function exigirViaje(e: Estado, id: string, u: Usuario, propio: boolean) {
+  const v = e.viajes.find((x) => x.id === id && x.sede_id === u.sede_id);
+  if (!v) throw new Rechazo('El viaje no existe en la sede (¿se envió primero el viaje?).');
+  if (propio && u.rol === 'transportador' && v.transportador_id !== u.id)
+    throw new Rechazo('El viaje es de otro transportador.');
+  return v;
+}
+
+function guardarContenido(e: Estado, v: Viaje, contenido: { cuenta: string; baldes: number }[]) {
+  const faltan = [...new Set(contenido.map((c) => c.cuenta))].filter(
+    (k) => !e.cuentas.some((c) => c.codigo === k && c.activo),
+  );
+  if (faltan.length) throw new Rechazo(`Cuenta desconocida: ${faltan.join(', ')}`);
+  const porCuenta = new Map<string, number>();
+  for (const c of contenido) porCuenta.set(c.cuenta, (porCuenta.get(c.cuenta) ?? 0) + c.baldes);
+  v.contenido = [...porCuenta].map(([cuenta, baldes]) => ({ cuenta, baldes }));
+  v.cantidad = contenido.reduce((a, c) => a + c.baldes, 0);
+  v.unidad = 'balde';
+}
+
+function aplicar(e: Estado, op: Operacion, u: Usuario) {
+  const sede = u.sede_id!;
+  switch (op.tipo) {
+    case 'turno_inicio':
+      validarHora(op.inicio);
+      if (!e.turnos.some((x) => x.id === op.id))
+        e.turnos.push({
+          id: op.id,
+          sede_id: sede,
+          usuario_id: u.id,
+          recurso_id: op.recurso_id,
+          inicio: op.inicio,
+          fin: null,
+        });
+      return;
+    case 'turno_fin': {
+      validarHora(op.fin);
+      const x = e.turnos.find((z) => z.id === op.id && (u.rol === 'jefe_sede' || z.usuario_id === u.id));
+      if (!x || t(x.inicio) >= t(op.fin)) throw new Rechazo('Turno no encontrado o fin anterior al inicio.');
+      x.fin = op.fin;
+      return;
+    }
+    case 'llamado':
+      validarHora(op.creado_en);
+      exigirPunto(e, op.bloque_id, sede);
+      if (!e.llamados.some((x) => x.id === op.id))
+        e.llamados.push({
+          id: op.id,
+          sede_id: sede,
+          bloque_id: op.bloque_id,
+          producto: op.producto,
+          cantidad_estimada: op.cantidad_estimada,
+          estado: 'pendiente',
+          creado_en: op.creado_en,
+          creado_por: u.id,
+          asignado_a: null,
+        });
+      return;
+    case 'llamado_cancelar': {
+      const l = e.llamados.find((x) => x.id === op.id && x.sede_id === sede);
+      if (l && (l.estado === 'pendiente' || l.estado === 'asignado')) l.estado = 'cancelado';
+      return;
+    }
+    case 'viaje': {
+      validarHora(op.creado_en);
+      exigirPunto(e, op.origen_id, sede);
+      exigirPunto(e, op.destino_id, sede);
+      let transportador = u.id;
+      if (u.rol !== 'transportador') {
+        if (op.transportador_id === null) throw new Rechazo('Indique el transportador del viaje.');
+        if (
+          !e.usuarios.some(
+            (x) =>
+              x.id === op.transportador_id && x.sede_id === sede && x.rol === 'transportador' && x.activo,
+          )
+        )
+          throw new Rechazo('El transportador no existe o no es de la sede.');
+        transportador = op.transportador_id;
+      }
+      if (e.viajes.some((x) => x.id === op.id)) return;
+      const v: Viaje = {
+        id: op.id,
+        sede_id: sede,
+        transportador_id: transportador,
+        recurso_id: op.recurso_id,
+        llamado_id: op.llamado_id,
+        origen_id: op.origen_id,
+        destino_id: op.destino_id,
+        producto: op.producto,
+        cantidad: op.cantidad,
+        unidad: op.unidad,
+        creado_en: op.creado_en,
+        anulado: false,
+        eventos: {},
+        desde_lectura: [],
+        contenido: [],
+      };
+      if (op.contenido.length) guardarContenido(e, v, op.contenido);
+      e.viajes.push(v);
+      const l = e.llamados.find((x) => x.id === op.llamado_id && x.estado === 'pendiente');
+      if (l) Object.assign(l, { estado: 'asignado', asignado_a: transportador });
+      return;
+    }
+    case 'contenido':
+      guardarContenido(e, exigirViaje(e, op.viaje_id, u, true), op.contenido);
+      return;
+    case 'evento': {
+      validarHora(op.ocurrido_en);
+      const v = exigirViaje(e, op.viaje_id, u, true);
+      if (!v.eventos[op.evento]) v.eventos[op.evento] = op.ocurrido_en;
+      if (op.evento === 'salida_bloque') {
+        const l = e.llamados.find(
+          (x) => x.id === v.llamado_id && (x.estado === 'pendiente' || x.estado === 'asignado'),
+        );
+        if (l) l.estado = 'atendido';
+      }
+      return;
+    }
+    case 'espera_inicio':
+      validarHora(op.inicio);
+      if (op.viaje_id) exigirViaje(e, op.viaje_id, u, true);
+      if (!e.esperas.some((x) => x.id === op.id))
+        e.esperas.push({
+          id: op.id,
+          sede_id: sede,
+          usuario_id: u.id,
+          causa: op.causa,
+          inicio: op.inicio,
+          fin: null,
+        });
+      return;
+    case 'espera_fin': {
+      validarHora(op.fin);
+      const x = e.esperas.find((z) => z.id === op.id && (u.rol === 'jefe_sede' || z.usuario_id === u.id));
+      if (!x || t(x.inicio) > t(op.fin)) throw new Rechazo('Espera no encontrada o fin anterior al inicio.');
+      x.fin = op.fin;
+      return;
+    }
+    case 'recibo':
+      validarHora(op.ocurrido_en);
+      exigirViaje(e, op.viaje_id, u, false);
+      if (!e.recibos.some((r) => r.id === op.id || r.viaje_id === op.viaje_id))
+        e.recibos.push({
+          id: op.id,
+          viaje_id: op.viaje_id,
+          ocurrido_en: op.ocurrido_en,
+          cantidad: op.cantidad,
+          novedad: op.novedad,
+        });
+      return;
+    case 'falla':
+      validarHora(op.inicio);
+      if (op.punto_id !== null) exigirPunto(e, op.punto_id, sede);
+      if (!e.fallas.some((f) => f.id === op.id))
+        e.fallas.push({
+          id: op.id,
+          sede_id: sede,
+          usuario_id: u.id,
+          recurso_id: op.recurso_id,
+          punto_id: op.punto_id,
+          tipo: op.tipo_falla,
+          descripcion: op.descripcion,
+          inicio: op.inicio,
+          fin: null,
+        });
+      return;
+    case 'falla_fin': {
+      validarHora(op.fin);
+      const f = e.fallas.find((z) => z.id === op.id && z.sede_id === sede);
+      if (!f || t(f.inicio) > t(op.fin)) throw new Rechazo('Falla no encontrada o fin anterior al inicio.');
+      f.fin = op.fin;
+      return;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ correcciones del jefe de sede
+
+function corregirViaje(e: Estado, id: string, u: Usuario, c: Record<string, unknown>) {
+  const motivo = typeof c.motivo === 'string' ? c.motivo.trim() : '';
+  if (motivo.length < 3) throw new Http(400, 'Escriba el motivo del cambio.');
+  const v = e.viajes.find((x) => x.id === id);
+  if (!v || !(u.rol === 'admin' || u.sede_id === v.sede_id))
+    throw new Http(404, 'Viaje no encontrado en su sede.');
+  const antes = {
+    anulado: v.anulado,
+    transportador_id: v.transportador_id,
+    origen_id: v.origen_id,
+    destino_id: v.destino_id,
+    eventos: { ...v.eventos },
+  };
+  const nuevo = { ...antes, eventos: { ...v.eventos } };
+  if (typeof c.anulado === 'boolean') nuevo.anulado = c.anulado;
+  if (typeof c.transportador_id === 'number') nuevo.transportador_id = c.transportador_id;
+  if (typeof c.origen_id === 'number') nuevo.origen_id = c.origen_id;
+  if (typeof c.destino_id === 'number') nuevo.destino_id = c.destino_id;
+  for (const [tipo, hora] of Object.entries((c.eventos ?? {}) as Record<TipoEvento, string | null>)) {
+    if (hora === null) delete nuevo.eventos[tipo as TipoEvento];
+    else nuevo.eventos[tipo as TipoEvento] = iso(t(hora));
+  }
+  const campos = (['anulado', 'transportador_id', 'origen_id', 'destino_id'] as const).filter(
+    (k) => nuevo[k] !== antes[k],
+  );
+  const eventos = EVENTOS_VIAJE.filter((x) => nuevo.eventos[x] !== antes.eventos[x]);
+  if (!campos.length && !eventos.length) throw new Http(400, 'No hay cambios que guardar.');
+  if (
+    nuevo.transportador_id !== antes.transportador_id &&
+    !e.usuarios.some(
+      (x) => x.id === nuevo.transportador_id && x.sede_id === v.sede_id && x.rol === 'transportador',
+    )
+  )
+    throw new Http(400, 'El transportador no existe o no es de la sede.');
+  for (const k of ['origen_id', 'destino_id'] as const)
+    if (
+      nuevo[k] !== antes[k] &&
+      !e.puntos.some((p) => p.id === nuevo[k] && p.sede_id === v.sede_id && p.activo)
+    )
+      throw new Http(400, 'El bloque o la poscosecha no es de la sede.');
+  if (nuevo.origen_id === nuevo.destino_id) throw new Http(400, 'El origen y el destino son el mismo.');
+  let previo = -Infinity;
+  for (const tipo of EVENTOS_VIAJE) {
+    const h = nuevo.eventos[tipo];
+    if (!h) continue;
+    if (t(h) > Date.now() + 10 * 60_000) throw new Http(400, 'Una hora corregida está en el futuro.');
+    if (t(h) < previo)
+      throw new Http(400, 'Las horas deben seguir el orden del viaje (llegada, salida, poscosecha…).');
+    previo = t(h);
+  }
+
+  Object.assign(v, {
+    transportador_id: nuevo.transportador_id,
+    origen_id: nuevo.origen_id,
+    destino_id: nuevo.destino_id,
+    eventos: nuevo.eventos,
+  });
+  v.desde_lectura = v.desde_lectura.filter((x) => !eventos.includes(x));
+  const lectura = e.lecturas.find((l) => l.viaje_id === id);
+  const liberar = !!lectura && (nuevo.anulado || nuevo.transportador_id !== antes.transportador_id);
+  if (lectura && liberar) {
+    lectura.viaje_id = null;
+    e.recibos = e.recibos.filter((r) => !(r.viaje_id === id && r.ocurrido_en === lectura.ocurrido_en));
+    if (v.desde_lectura.includes('llegada_destino')) {
+      delete v.eventos.llegada_destino;
+      v.desde_lectura = v.desde_lectura.filter((x) => x !== 'llegada_destino');
+    }
+  }
+  v.anulado = nuevo.anulado;
+  const base = t(nuevo.eventos.salida_bloque ?? v.creado_en);
+  const desde = (lectura && liberar ? Math.min(base, t(lectura.ocurrido_en)) : base) - 60_000;
+  const hasta = Math.max(base, lectura ? t(lectura.ocurrido_en) : 0) + (VENTANA_EMPAREJAR_MIN + 1) * 60_000;
+  emparejarPendientes(e, v.sede_id, desde, hasta, u.id);
+
+  const accion =
+    nuevo.anulado && !antes.anulado ? 'anular' : !nuevo.anulado && antes.anulado ? 'restaurar' : 'corregir';
+  registrarCambio(
+    e,
+    v.sede_id,
+    'viaje',
+    id,
+    accion,
+    antes,
+    { ...nuevo, eventos: { ...v.eventos } },
+    motivo,
+    u.id,
+  );
+  return { accion };
+}
+
+function registrarCambio(
+  e: Estado,
+  sede: string,
+  tabla: Cambio['tabla'],
+  id: string | number,
+  accion: string,
+  antes: unknown,
+  despues: unknown,
+  motivo: string | null,
+  usuario: number,
+) {
+  e.cambios.push({
+    id: e.sec++,
+    sede_id: sede,
+    tabla,
+    registro_id: String(id),
+    accion,
+    antes,
+    despues,
+    motivo,
+    usuario_id: usuario,
+    en: iso(Date.now()),
+  });
+}
+
+// ------------------------------------------------------------------ enrutador
+
+function requiere(u: Usuario | null, ...roles: Rol[]): Usuario {
+  if (!u) throw new Http(401, 'Sesión vencida. Ingrese de nuevo.');
+  if (roles.length && !roles.includes(u.rol)) throw new Http(403, 'Su rol no tiene acceso a esta función.');
+  return u;
+}
+
+function sedeConsulta(u: Usuario, pedida: string | null) {
+  const s = u.sede_id ?? pedida;
+  if (!s) throw new Http(400, 'Indique la sede.');
+  return s;
+}
+
+type Respuesta = { estado?: number; cuerpo: unknown; csv?: string };
+
+function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuario | null): Respuesta {
+  const ruta = url.pathname;
+  const q = url.searchParams;
+  const b = (cuerpo ?? {}) as Record<string, unknown>;
+  let m: RegExpMatchArray | null;
+
+  if (metodo === 'GET' && ruta === '/api/salud') return { cuerpo: { ok: true, demo: true } };
+
+  if (metodo === 'POST' && ruta === '/api/sesion') {
+    const x = e.usuarios.find((z) => z.documento === String(b.documento ?? '').trim() && z.activo);
+    if (!x || x.pin !== b.pin) throw new Http(401, 'Documento o PIN incorrecto.');
+    const usuario = { id: x.id, nombre: x.nombre, rol: x.rol, sede_id: x.sede_id };
+    return { cuerpo: { token: `demo.${x.id}`, usuario } };
+  }
+
+  if (metodo === 'GET' && ruta === '/api/maestros') {
+    const yo = requiere(u);
+    const enSede = <T extends { sede_id: string }>(x: T) => !yo.sede_id || x.sede_id === yo.sede_id;
+    const puntos = e.puntos.filter((p) => p.activo && enSede(p));
+    const sugerido: Record<number, number> = {};
+    for (const p of puntos.filter((x) => x.tipo === 'bloque')) {
+      const mejor = e.distancias
+        .filter((d) => d.origen_id === p.id && punto(e, d.destino_id)?.tipo === 'poscosecha')
+        .sort((a, z) => a.ciclo_estandar_min - z.ciclo_estandar_min)[0];
+      if (mejor) sugerido[p.id] = mejor.destino_id;
+    }
+    const maestros: Maestros = {
+      sedes: e.sedes
+        .filter((s) => !yo.sede_id || s.id === yo.sede_id)
+        .map(({ id, nombre, medio }) => ({ id, nombre, medio })),
+      puntos: puntos
+        .sort(
+          (a, z) =>
+            a.sede_id.localeCompare(z.sede_id) ||
+            a.tipo.localeCompare(z.tipo) ||
+            a.codigo.length - z.codigo.length ||
+            a.codigo.localeCompare(z.codigo),
+        )
+        .map(({ id, sede_id, codigo, nombre, tipo }) => ({ id, sede_id, codigo, nombre, tipo })),
+      recursos: e.recursos
+        .filter((r) => r.activo && enSede(r))
+        .map(({ id, sede_id, codigo, tipo }) => ({ id, sede_id, codigo, tipo })),
+      causas_espera: CAUSAS,
+      tipos_falla: TIPOS_FALLA,
+      cuentas: e.cuentas.filter((c) => c.activo).map(({ codigo, nombre }) => ({ codigo, nombre })),
+      transportadores: e.usuarios
+        .filter((x) => x.rol === 'transportador' && x.activo && (!yo.sede_id || x.sede_id === yo.sede_id))
+        .map((x) => ({ id: x.id, nombre: x.nombre, sede_id: x.sede_id! })),
+      destino_sugerido: sugerido,
+    };
+    return { cuerpo: maestros };
+  }
+
+  if (metodo === 'POST' && ruta === '/api/sync') {
+    const yo = requiere(u);
+    if (!yo.sede_id) throw new Http(403, 'Los usuarios sin sede no registran operación.');
+    const lote = LoteSyncSchema.safeParse(cuerpo);
+    if (!lote.success) throw new Http(400, 'Lote inválido');
+    const r: ResultadoSync = { aplicadas: [], rechazadas: [], reintentar: [] };
+    for (const op of lote.data.operaciones) {
+      if (!PERMISOS[op.tipo].includes(yo.rol)) {
+        r.rechazadas.push({ id: op.id, motivo: 'Su rol no puede registrar esta operación.' });
+        continue;
+      }
+      try {
+        if (!e.ops.includes(op.id)) aplicar(e, op, yo);
+        e.ops.push(op.id);
+        r.aplicadas.push(op.id);
+      } catch (err) {
+        r.rechazadas.push({ id: op.id, motivo: err instanceof Error ? err.message : 'Error' });
+      }
+    }
+    return { cuerpo: r };
+  }
+
+  if (metodo === 'GET' && ruta === '/api/llamados') {
+    const sede = sedeConsulta(requiere(u), q.get('sede'));
+    return {
+      cuerpo: e.llamados
+        .filter(
+          (l) =>
+            l.sede_id === sede &&
+            (l.estado === 'pendiente' || l.estado === 'asignado') &&
+            t(l.creado_en) > Date.now() - 86_400_000,
+        )
+        .sort((a, z) => t(a.creado_en) - t(z.creado_en))
+        .map((l) => ({
+          ...l,
+          bloque: punto(e, l.bloque_id)?.nombre,
+          asignado_nombre: nombre(e, l.asignado_a) || null,
+          creado_por_nombre: nombre(e, l.creado_por),
+        })),
+    };
+  }
+
+  if (metodo === 'GET' && ruta === '/api/viajes') {
+    const yo = requiere(u);
+    const sede = sedeConsulta(yo, q.get('sede'));
+    const anulados = q.get('anulados') === '1' && (yo.rol === 'jefe_sede' || yo.rol === 'admin');
+    return {
+      cuerpo: viajesDelDia(
+        e,
+        sede,
+        q.get('fecha') ?? hoyLocal(),
+        yo.rol === 'transportador' ? yo.id : undefined,
+        anulados,
+      ),
+    };
+  }
+
+  if (metodo === 'GET' && ruta === '/api/fallas') {
+    const sede = sedeConsulta(requiere(u), q.get('sede'));
+    return {
+      cuerpo: e.fallas
+        .filter((f) => f.sede_id === sede && !f.fin)
+        .map((f) => ({
+          id: f.id,
+          tipo: f.tipo,
+          tipo_nombre: TIPOS_FALLA.find((x) => x.codigo === f.tipo)?.nombre ?? f.tipo,
+          descripcion: f.descripcion,
+          inicio: f.inicio,
+          recurso: e.recursos.find((r) => r.id === f.recurso_id)?.codigo ?? null,
+          punto: f.punto_id ? (punto(e, f.punto_id)?.nombre ?? null) : null,
+          reportado_por: nombre(e, f.usuario_id),
+        })),
+    };
+  }
+
+  if (metodo === 'GET' && ruta === '/api/tablero') {
+    const sede = sedeConsulta(requiere(u, 'lider_corte', 'jefe_sede', 'gerencia', 'admin'), q.get('sede'));
+    const r = indicadores(e, sede, q.get('fecha') ?? hoyLocal());
+    if (!r) throw new Http(404, 'Sede no encontrada.');
+    return { cuerpo: r };
+  }
+
+  if (metodo === 'GET' && ruta === '/api/tablero/sedes') {
+    requiere(u, 'gerencia', 'admin');
+    const fecha = q.get('fecha') ?? hoyLocal();
+    return { cuerpo: e.sedes.map((s) => indicadores(e, s.id, fecha)) };
+  }
+
+  if (metodo === 'GET' && ruta === '/api/exportar/viajes.csv') {
+    const sede = sedeConsulta(requiere(u, 'jefe_sede', 'gerencia', 'admin'), q.get('sede'));
+    const filas = viajesDelDia(e, sede, q.get('desde') ?? hoyLocal()).reverse();
+    const lineas = [
+      ['id', 'transportador', 'origen', 'destino', 'cantidad', 'unidad', ...EVENTOS_VIAJE].join(';'),
+      ...filas.map((v) =>
+        [
+          v.id,
+          v.transportador,
+          v.origen,
+          v.destino,
+          v.cantidad,
+          v.unidad,
+          ...EVENTOS_VIAJE.map((x) => v.eventos[x] ?? ''),
+        ].join(';'),
+      ),
+    ];
+    return { cuerpo: null, csv: '﻿' + lineas.join('\r\n') };
+  }
+
+  if (ruta === '/api/lecturas' && metodo === 'POST') {
+    const yo = requiere(u, 'recibidor', 'jefe_sede', 'admin');
+    const lote = LoteLecturasSchema.safeParse(cuerpo);
+    if (!lote.success) throw new Http(400, 'Lecturas inválidas');
+    const sede = sedeConsulta(yo, lote.data.sede_id ?? null);
+    const porCodigo = new Map(
+      e.usuarios
+        .filter((x) => x.sede_id === sede && x.codigo_barras)
+        .map((x) => [normalizarCodigo(x.codigo_barras!), x.id]),
+    );
+    const codigos = [...new Set(lote.data.lecturas.map((l) => l.codigo_transportador))];
+    let nuevas = 0;
+    for (const l of lote.data.lecturas) {
+      const tr = porCodigo.get(normalizarCodigo(l.codigo_transportador)) ?? null;
+      const existente = e.lecturas.find(
+        (x) =>
+          x.sede_id === sede && x.codigo === l.codigo_transportador && t(x.ocurrido_en) === t(l.ocurrido_en),
+      );
+      if (existente) {
+        existente.transportador_id ??= tr;
+        continue;
+      }
+      e.lecturas.push({
+        id: e.sec++,
+        sede_id: sede,
+        codigo: l.codigo_transportador,
+        transportador_id: tr,
+        baldes: l.baldes,
+        ocurrido_en: iso(t(l.ocurrido_en)),
+        novedad: l.novedad,
+        viaje_id: null,
+      });
+      nuevas++;
+    }
+    const tiempos = lote.data.lecturas.map((l) => t(l.ocurrido_en));
+    const r = emparejarPendientes(
+      e,
+      sede,
+      Math.min(...tiempos) - 86_400_000,
+      Math.max(...tiempos) + 60_000,
+      yo.id,
+    );
+    const resultado: ResultadoImportacion = {
+      leidas: lote.data.lecturas.length,
+      nuevas,
+      emparejadas: r.emparejadas,
+      sin_transportador: codigos.filter((k) => !porCodigo.has(normalizarCodigo(k))),
+      sin_viaje: r.pendientes - r.emparejadas,
+    };
+    return { cuerpo: resultado };
+  }
+
+  if ((m = ruta.match(/^\/api\/viajes\/([0-9a-f-]+)$/i)) && metodo === 'PATCH') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    return { cuerpo: corregirViaje(e, m[1]!.toLowerCase(), yo, b) };
+  }
+
+  if ((m = ruta.match(/^\/api\/historial\/(viaje|recurso)\/(.+)$/)) && metodo === 'GET') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    return {
+      cuerpo: e.cambios
+        .filter(
+          (c) =>
+            c.tabla === m![1] &&
+            c.registro_id === m![2]!.toLowerCase() &&
+            (yo.rol === 'admin' || c.sede_id === yo.sede_id),
+        )
+        .sort((a, z) => t(z.en) - t(a.en))
+        .map((c) => ({
+          id: c.id,
+          accion: c.accion,
+          antes: c.antes,
+          despues: c.despues,
+          motivo: c.motivo,
+          en: c.en,
+          usuario: nombre(e, c.usuario_id),
+        })),
+    };
+  }
+
+  // Usuarios, cuentas y equipos
+  if (ruta === '/api/usuarios' && metodo === 'GET') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    return {
+      cuerpo: e.usuarios
+        .filter((x) => !yo.sede_id || x.sede_id === yo.sede_id)
+        .map(({ id, documento, nombre: n, rol, sede_id, activo, codigo_barras }) => ({
+          id,
+          documento,
+          nombre: n,
+          rol,
+          sede_id,
+          activo,
+          codigo_barras,
+        })),
+    };
+  }
+  if (ruta === '/api/usuarios' && metodo === 'POST') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const rol = b.rol as Rol;
+    const sede = (b.sede_id as string | null) ?? null;
+    const documento = String(b.documento ?? '').trim();
+    const codigo = b.codigo_barras ? String(b.codigo_barras).trim() : null;
+    if (
+      documento.length < 3 ||
+      String(b.nombre ?? '').trim().length < 3 ||
+      !ROLES.includes(rol) ||
+      !/^\d{4,6}$/.test(String(b.pin))
+    )
+      throw new Http(400, 'Datos inválidos');
+    if (
+      yo.rol === 'jefe_sede' &&
+      (sede !== yo.sede_id || !['transportador', 'lider_corte', 'recibidor'].includes(rol))
+    )
+      throw new Http(403, 'Un jefe de sede solo crea transportadores, líderes y recibidores de su sede.');
+    if (!sede && !ROLES_GLOBALES.includes(rol)) throw new Http(400, 'Este rol necesita sede.');
+    if (e.usuarios.some((x) => x.documento === documento || (codigo && x.codigo_barras === codigo)))
+      throw new Http(409, 'Ya existe un usuario con ese documento o código de barras.');
+    const id = Math.max(...e.usuarios.map((x) => x.id)) + 1;
+    e.usuarios.push({
+      id,
+      documento,
+      nombre: String(b.nombre).trim(),
+      rol,
+      sede_id: sede,
+      pin: String(b.pin),
+      codigo_barras: codigo,
+      activo: true,
+    });
+    return { estado: 201, cuerpo: { id } };
+  }
+  if ((m = ruta.match(/^\/api\/usuarios\/(\d+)$/)) && metodo === 'PATCH') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const x = e.usuarios.find((z) => z.id === Number(m![1]) && (!yo.sede_id || z.sede_id === yo.sede_id));
+    if (!x) throw new Http(404, 'Usuario no encontrado.');
+    if (typeof b.activo === 'boolean') x.activo = b.activo;
+    if (typeof b.pin === 'string') x.pin = b.pin;
+    if (typeof b.codigo_barras === 'string') x.codigo_barras = b.codigo_barras.trim();
+    return { cuerpo: { ok: true } };
+  }
+  if (ruta === '/api/cuentas' && metodo === 'GET') {
+    requiere(u, 'jefe_sede', 'admin');
+    return {
+      cuerpo: [...e.cuentas].sort(
+        (a, z) => Number(z.activo) - Number(a.activo) || a.nombre.localeCompare(z.nombre),
+      ),
+    };
+  }
+  if (ruta === '/api/cuentas' && metodo === 'POST') {
+    requiere(u, 'jefe_sede', 'admin');
+    const codigo = String(b.codigo ?? '').trim();
+    const n = String(b.nombre ?? '').trim();
+    if (!codigo || n.length < 2) throw new Http(400, 'Código y nombre son obligatorios.');
+    const c = e.cuentas.find((x) => x.codigo === codigo);
+    if (c) Object.assign(c, { nombre: n, activo: true });
+    else e.cuentas.push({ codigo, nombre: n, activo: true });
+    return { estado: 201, cuerpo: { ok: true } };
+  }
+  if ((m = ruta.match(/^\/api\/cuentas\/(.+)$/)) && metodo === 'PATCH') {
+    requiere(u, 'jefe_sede', 'admin');
+    const c = e.cuentas.find((x) => x.codigo === decodeURIComponent(m![1]!));
+    if (typeof b.activo !== 'boolean') throw new Http(400, 'Indique activo: true o false.');
+    if (!c) throw new Http(404, 'Cuenta no encontrada.');
+    c.activo = b.activo;
+    return { cuerpo: { ok: true } };
+  }
+  if (ruta === '/api/recursos' && metodo === 'GET') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const sede = yo.sede_id ?? q.get('sede');
+    return {
+      cuerpo: e.recursos
+        .filter((r) => !sede || r.sede_id === sede)
+        .sort(
+          (a, z) =>
+            a.sede_id.localeCompare(z.sede_id) ||
+            Number(z.activo) - Number(a.activo) ||
+            a.codigo.length - z.codigo.length ||
+            a.codigo.localeCompare(z.codigo),
+        ),
+    };
+  }
+  if (ruta === '/api/recursos' && metodo === 'POST') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const sede = yo.sede_id ?? (b.sede_id as string | undefined);
+    const codigo = String(b.codigo ?? '').trim();
+    if (!codigo || !b.tipo) throw new Http(400, 'Indique código y tipo del equipo.');
+    const s = e.sedes.find((x) => x.id === sede);
+    if (!s) throw new Http(400, 'Indique la sede.');
+    if (!TIPOS_RECURSO[s.medio].includes(String(b.tipo)))
+      throw new Http(400, `En esta sede los equipos son: ${TIPOS_RECURSO[s.medio].join(', ')}.`);
+    if (e.recursos.some((r) => r.sede_id === s.id && r.codigo === codigo))
+      throw new Http(409, `Ya existe el equipo ${codigo} en la sede.`);
+    const id = Math.max(0, ...e.recursos.map((r) => r.id)) + 1;
+    const capacidad = typeof b.capacidad === 'number' ? b.capacidad : null;
+    e.recursos.push({ id, sede_id: s.id, codigo, tipo: String(b.tipo), capacidad, activo: true });
+    registrarCambio(
+      e,
+      s.id,
+      'recurso',
+      id,
+      'crear',
+      null,
+      { codigo, tipo: b.tipo, capacidad, sede_id: s.id },
+      null,
+      yo.id,
+    );
+    return { estado: 201, cuerpo: { id } };
+  }
+  if ((m = ruta.match(/^\/api\/recursos\/(\d+)$/)) && metodo === 'PATCH') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const r = e.recursos.find((x) => x.id === Number(m![1]));
+    if (!r || !(yo.rol === 'admin' || yo.sede_id === r.sede_id))
+      throw new Http(404, 'Equipo no encontrado en su sede.');
+    const antes = { codigo: r.codigo, capacidad: r.capacidad, activo: r.activo };
+    const nuevo = { ...antes };
+    if (typeof b.codigo === 'string') nuevo.codigo = b.codigo.trim();
+    if (b.capacidad === null || typeof b.capacidad === 'number')
+      nuevo.capacidad = b.capacidad as number | null;
+    if (typeof b.activo === 'boolean') nuevo.activo = b.activo;
+    if (
+      nuevo.codigo !== r.codigo &&
+      e.recursos.some((x) => x.sede_id === r.sede_id && x.codigo === nuevo.codigo && x.id !== r.id)
+    )
+      throw new Http(409, `Ya existe el equipo ${nuevo.codigo} en la sede.`);
+    Object.assign(r, nuevo);
+    registrarCambio(e, r.sede_id, 'recurso', r.id, 'editar', antes, nuevo, null, yo.id);
+    return { cuerpo: { ok: true } };
+  }
+
+  throw new Http(404, 'Función no disponible en la demo.');
+}
+
+/** Atiende una petición a /api/* como lo haría el servidor. */
+export async function responder(entrada: string, init: RequestInit = {}): Promise<Response> {
+  await new Promise((r) => setTimeout(r, 120)); // latencia aproximada de la red
+  const e = cargar();
+  const url = new URL(entrada, 'https://demo.local');
+  const metodo = (init.method ?? 'GET').toUpperCase();
+  const auth = new Headers(init.headers).get('authorization') ?? '';
+  const id = Number(auth.match(/^Bearer demo\.(\d+)$/)?.[1]);
+  const u = e.usuarios.find((x) => x.id === id && x.activo) ?? null;
+  let cuerpo: unknown = undefined;
+  if (typeof init.body === 'string') {
+    try {
+      cuerpo = JSON.parse(init.body);
+    } catch {
+      return json(400, { error: 'Cuerpo inválido' });
+    }
+  }
+  try {
+    const r = atender(e, metodo, url, cuerpo, u);
+    persistir();
+    if (r.csv !== undefined)
+      return new Response(r.csv, { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8' } });
+    return json(r.estado ?? 200, r.cuerpo);
+  } catch (err) {
+    persistir();
+    if (err instanceof Http) return json(err.estado, { error: err.message });
+    console.error(err);
+    return json(500, { error: 'Error interno de la demo.' });
+  }
+}
+
+function json(estado: number, cuerpo: unknown) {
+  return new Response(JSON.stringify(cuerpo), {
+    status: estado,
+    headers: { 'content-type': 'application/json' },
+  });
+}

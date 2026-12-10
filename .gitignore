@@ -12,3 +12,4 @@ __pycache__/
 *.pyc
 # SQL de permisos generado por infra/azure/crear_recursos.sh
 permisos_*.sql
+web/dist-demo/
