@@ -3,7 +3,8 @@ import { ROL_NOMBRE, type Maestros, type Rol, type Sesion } from '@shared/domini
 import { borrar, contarPendientes, guardar, leerMaestros, leerSesion } from './lib/almacen';
 import { api, ErrorApi } from './lib/api';
 import { iniciarSincronizacion, sincronizar } from './lib/sync';
-import { AvisoSync, EstadoEnvio } from './ui';
+import { AvisoSync, EstadoEnvio, Toast } from './ui';
+import { Icono } from './iconos';
 import { Ingreso } from './pantallas/Ingreso';
 import { Despacho } from './pantallas/Despacho';
 import { Transportador } from './pantallas/Transportador';
@@ -11,8 +12,10 @@ import { Tablero } from './pantallas/Tablero';
 import { ImportarLecturas } from './pantallas/ImportarLecturas';
 import { Administracion } from './pantallas/Administracion';
 import { Correcciones } from './pantallas/Correcciones';
+import { Rutas } from './pantallas/Rutas';
+import { RUTAS_DISPONIBLES } from './lib/rutas';
 
-type Vista = 'despacho' | 'turno' | 'tablero' | 'lecturas' | 'correcciones' | 'administracion';
+type Vista = 'despacho' | 'turno' | 'tablero' | 'rutas' | 'lecturas' | 'correcciones' | 'administracion';
 
 const VISTAS: Record<Rol, Vista[]> = {
   transportador: ['turno'],
@@ -23,7 +26,19 @@ const VISTAS: Record<Rol, Vista[]> = {
   admin: ['tablero', 'lecturas', 'correcciones', 'administracion'],
 };
 
+/** Nombre corto para la barra inferior (cabe en un celular de 360 px). */
+const NOMBRE_CORTO: Record<Vista, string> = {
+  rutas: 'Rutas',
+  despacho: 'Despacho',
+  turno: 'Mi turno',
+  tablero: 'Tablero',
+  lecturas: 'Lecturas',
+  correcciones: 'Corregir',
+  administracion: 'Equipo',
+};
+
 const NOMBRE_VISTA: Record<Vista, string> = {
+  rutas: 'Rutas de los tractores',
   despacho: 'Despacho',
   turno: 'Mi turno',
   tablero: 'Tablero',
@@ -31,6 +46,16 @@ const NOMBRE_VISTA: Record<Vista, string> = {
   correcciones: 'Correcciones',
   administracion: 'Usuarios y equipos',
 };
+
+/** Vistas del usuario. Las rutas aparecen al jefe de una sede con tractores (y al administrador). */
+function vistasDe(s: Sesion, m: Maestros | null): Vista[] {
+  const base = VISTAS[s.usuario.rol];
+  const medio = m?.sedes.find((x) => x.id === s.usuario.sede_id)?.medio;
+  const conRutas =
+    RUTAS_DISPONIBLES &&
+    (s.usuario.rol === 'admin' || (s.usuario.rol === 'jefe_sede' && medio === 'tractor'));
+  return conRutas ? [base[0]!, 'rutas', ...base.slice(1)] : base;
+}
 
 export function App() {
   const [cargando, setCargando] = useState(true);
@@ -67,8 +92,8 @@ export function App() {
 
   useEffect(() => {
     if (sesion)
-      setVista((v) => (v && VISTAS[sesion.usuario.rol].includes(v) ? v : VISTAS[sesion.usuario.rol][0]!));
-  }, [sesion]);
+      setVista((v) => (v && vistasDe(sesion, maestros).includes(v) ? v : vistasDe(sesion, maestros)[0]!));
+  }, [sesion, maestros]);
 
   async function alIngresar(s: Sesion) {
     await guardar('sesion', s);
@@ -98,43 +123,57 @@ export function App() {
   if (cargando) return null;
   if (!sesion) return <Ingreso alIngresar={alIngresar} />;
 
-  const vistas = VISTAS[sesion.usuario.rol];
+  const vistas = vistasDe(sesion, maestros);
+  const sedeNombre = sesion.usuario.sede_id
+    ? (maestros?.sedes.find((x) => x.id === sesion.usuario.sede_id)?.nombre ?? sesion.usuario.sede_id)
+    : 'Todas las sedes';
   return (
     <>
       <header className="barra">
-        <div className="fila entre">
-          <div>
+        <div className="barra-interior">
+          <div className="quien">
             <strong>{sesion.usuario.nombre}</strong>
-            <div className="pequeno" style={{ opacity: 0.85 }}>
-              {ROL_NOMBRE[sesion.usuario.rol]}
-              {sesion.usuario.sede_id
-                ? ` · ${maestros?.sedes.find((x) => x.id === sesion.usuario.sede_id)?.nombre ?? sesion.usuario.sede_id}`
-                : ''}
-            </div>
+            <span>
+              {ROL_NOMBRE[sesion.usuario.rol]} · {sedeNombre}
+            </span>
           </div>
-          <div className="fila">
+          <div className="acciones">
             <EstadoEnvio />
-            <button onClick={salir}>Salir</button>
+            <button className="salir" onClick={salir} aria-label="Salir">
+              <Icono nombre="salir" />
+              <span>Salir</span>
+            </button>
           </div>
         </div>
       </header>
       {vistas.length > 1 && (
-        <nav className="contenedor ancho" style={{ paddingBottom: 0 }}>
-          <div className="pestanas" role="tablist">
+        <nav className="nav-inferior" aria-label="Secciones">
+          <ul>
             {vistas.map((v) => (
-              <button key={v} role="tab" aria-selected={vista === v} onClick={() => setVista(v)}>
-                {NOMBRE_VISTA[v]}
-              </button>
+              <li key={v}>
+                <button
+                  aria-current={vista === v ? 'page' : undefined}
+                  title={NOMBRE_VISTA[v]}
+                  onClick={() => setVista(v)}
+                >
+                  <span className="pastilla">
+                    <Icono nombre={v} />
+                  </span>
+                  {NOMBRE_CORTO[v]}
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         </nav>
       )}
-      <div className="contenedor ancho" style={{ paddingBottom: 0 }}>
+      <Toast />
+      <div className="contenedor ancho" style={{ paddingBottom: 0, paddingTop: 0 }}>
         <AvisoSync />
         {error && <div className="aviso error">{error}</div>}
       </div>
       {maestros && vista === 'despacho' && <Despacho sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'turno' && <Transportador sesion={sesion} maestros={maestros} />}
+      {maestros && vista === 'rutas' && <Rutas sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'tablero' && <Tablero sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'lecturas' && <ImportarLecturas sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'correcciones' && <Correcciones sesion={sesion} maestros={maestros} />}

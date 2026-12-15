@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { Maestros } from '@shared/dominio';
 import { ahoraIso, nuevoId, registrar } from '../lib/registro';
-import { Hoja, Opciones } from '../ui';
+import { Hoja, Opciones, avisar } from '../ui';
+import { vibrar } from '../lib/vocabulario';
 
 export function ReportarFalla(props: {
   maestros: Maestros;
@@ -25,11 +26,22 @@ export function ReportarFalla(props: {
       descripcion: descripcion.trim() || null,
       inicio: ahoraIso(),
     });
+    vibrar();
+    avisar('Falla reportada al jefe de sede');
     props.alCerrar();
   }
 
   return (
-    <Hoja titulo="Reportar falla" alCerrar={props.alCerrar}>
+    <Hoja
+      titulo="Reportar falla"
+      alCerrar={props.alCerrar}
+      pie={
+        <button className="boton peligro primario bloque" disabled={!tipo} onClick={enviar}>
+          {tipo ? 'Reportar falla' : 'Elija qué pasó'}
+        </button>
+      }
+    >
+      <p className="suave">¿Qué pasó?</p>
       <Opciones
         opciones={tipos.map((t) => ({ valor: t.codigo, texto: t.nombre }))}
         elegida={tipo}
@@ -39,9 +51,6 @@ export function ReportarFalla(props: {
         Detalle (opcional)
         <input value={descripcion} onChange={(e) => setDescripcion(e.target.value)} maxLength={200} />
       </label>
-      <button className="boton primario bloque" disabled={!tipo} onClick={enviar}>
-        Reportar
-      </button>
     </Hoja>
   );
 }

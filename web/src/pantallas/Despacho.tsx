@@ -5,7 +5,8 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Maestros, OperacionEntrada, Sesion } from '@shared/dominio';
 import { guardar, leer } from '../lib/almacen';
 import { ahoraIso, nuevoId, registrar } from '../lib/registro';
-import { Contador, Hoja, Opciones, haceMin, hora, useReloj } from '../ui';
+import { Contador, Hoja, OpcionesFila, avisar, hora, useReloj } from '../ui';
+import { vibrar, vocabulario, type Vocabulario } from '../lib/vocabulario';
 import { ReportarFalla } from './ReportarFalla';
 
 interface EnBloque {
@@ -81,6 +82,8 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
   if (!estado) return null;
 
   const llamar = (b: number) => {
+    vibrar();
+    avisar(`Llamado registrado en ${nombre(b)}`);
     const id = nuevoId();
     const creado_en = ahoraIso();
     return actualizar((e) => ({ ...e, llamados: { ...e.llamados, [b]: { id, creado_en } } }), {
@@ -105,6 +108,12 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
     );
   };
 
+  const voc = vocabulario(props.maestros, sede);
+  const minutos = (iso: string) => Math.max(0, Math.round((ahora - Date.parse(iso)) / 60_000));
+  const ocupados = Object.fromEntries(
+    Object.entries(estado.enBloque).map(([b, x]) => [x.transportador, nombre(Number(b))]),
+  );
+
   return (
     <main className="contenedor pila">
       <div className="fila entre">
@@ -114,40 +123,83 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
         </button>
       </div>
 
+      {!estado.bloques.length && (
+        <div className="vacio">
+          <strong>Aún no ha elegido bloques</strong>
+          <span>Elija los bloques donde anota hoy para empezar.</span>
+          <button className="boton primario" onClick={() => setHoja({ tipo: 'bloques' })}>
+            Elegir bloques
+          </button>
+        </div>
+      )}
+
       {estado.bloques.map((b) => {
         const llamado = estado.llamados[b];
         const enBloque = estado.enBloque[b];
+        const esperando = llamado && !enBloque ? minutos(llamado.creado_en) : null;
+        const tarde = esperando !== null && esperando >= 15;
         return (
-          <section key={b} className={`tarjeta pila ${enBloque ? 'activa' : llamado ? 'espera' : ''}`}>
-            <div className="fila entre">
+          <section
+            key={b}
+            className={`tarjeta pila ${enBloque ? 'activa' : tarde ? 'alerta' : llamado ? 'espera' : ''}`}
+            aria-label={nombre(b)}
+          >
+            <div className="tarjeta-cabeza">
               <h2>{nombre(b)}</h2>
-              <span className="suave pequeno">
-                {enBloque
-                  ? `${enBloque.transportador} llegó ${haceMin(enBloque.llegada, ahora)}`
-                  : llamado
-                    ? `Llamado ${haceMin(llamado.creado_en, ahora)}`
-                    : 'Sin llamado'}
-              </span>
+              {enBloque ? (
+                <span className="chip activo">Cargando</span>
+              ) : llamado ? (
+                <span className={`chip ${tarde ? 'tarde' : 'espera'}`}>Esperando {voc.equipo}</span>
+              ) : (
+                <span className="chip">Sin llamado</span>
+              )}
             </div>
+
+            <ol className="pasos" aria-label="Avance del viaje">
+              <li className={enBloque || llamado ? 'hecho' : 'actual'}>
+                <span>Llamado</span>
+                <b>{llamado ? hora(llamado.creado_en) : enBloque ? '—' : 'Falta'}</b>
+              </li>
+              <li className={enBloque ? 'hecho' : llamado ? 'actual' : ''}>
+                <span>Llegó</span>
+                <b>{enBloque ? hora(enBloque.llegada) : esperando !== null ? `${esperando} min` : '—'}</b>
+              </li>
+              <li className={enBloque ? 'actual' : ''}>
+                <span>Salió</span>
+                <b>{enBloque ? `${minutos(enBloque.llegada)} min` : '—'}</b>
+              </li>
+            </ol>
+
             {enBloque ? (
-              <button
-                className="boton primario gigante"
-                onClick={() => setHoja({ tipo: 'salida', bloque: b })}
-              >
-                Salió con carga
-              </button>
+              <>
+                <p>
+                  <strong>{enBloque.transportador}</strong> está cargando en el bloque.
+                </p>
+                <button
+                  className="boton primario gigante"
+                  onClick={() => setHoja({ tipo: 'salida', bloque: b })}
+                >
+                  <span className="texto">
+                    Salió con carga
+                    <small>Anotar baldes por cuenta</small>
+                  </span>
+                </button>
+              </>
             ) : (
               <>
                 {!llamado && (
                   <button className="boton primario gigante" onClick={() => void llamar(b)}>
-                    Garrucha al 90 %
+                    <span className="texto">
+                      {voc.llamar}
+                      <small>{voc.llamarAyuda}</small>
+                    </span>
                   </button>
                 )}
                 <button
                   className={`boton bloque ${llamado ? 'primario gigante' : ''}`}
                   onClick={() => setHoja({ tipo: 'llegada', bloque: b })}
                 >
-                  Llegó el transportador
+                  Llegó el {voc.persona}
                 </button>
                 {llamado && (
                   <button className="enlace" onClick={() => void cancelarLlamado(b)}>
@@ -160,40 +212,37 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
         );
       })}
 
-      <button
-        className="boton peligro bloque"
-        onClick={() => setHoja({ tipo: 'falla', bloque: estado.bloques[0] ?? null })}
-      >
-        Reportar falla
-      </button>
+      {estado.bloques.length > 0 && (
+        <button
+          className="boton peligro bloque"
+          onClick={() => setHoja({ tipo: 'falla', bloque: estado.bloques[0] ?? null })}
+        >
+          Reportar falla
+        </button>
+      )}
 
       {estado.despachados.length > 0 && (
         <section className="pila">
-          <h2>Despachadas hoy ({estado.despachados.length})</h2>
-          <div className="tabla-envoltura">
-            <table>
-              <thead>
-                <tr>
-                  <th>Bloque</th>
-                  <th>Transportador</th>
-                  <th>Llegó</th>
-                  <th>Salió</th>
-                  <th className="num">Baldes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {estado.despachados.map((d) => (
-                  <tr key={d.viaje_id}>
-                    <td>{d.bloque}</td>
-                    <td>{d.transportador}</td>
-                    <td>{hora(d.llegada)}</td>
-                    <td>{hora(d.salida)}</td>
-                    <td className="num">{d.baldes}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="fila entre">
+            <h2>Despachados hoy</h2>
+            <span className="chip">
+              {estado.despachados.length} viajes · {estado.despachados.reduce((a, d) => a + d.baldes, 0)}{' '}
+              baldes
+            </span>
           </div>
+          <ul className="lista-simple">
+            {estado.despachados.map((d) => (
+              <li key={d.viaje_id}>
+                <strong>
+                  {d.bloque} · {d.transportador}
+                </strong>
+                <span className="cifra">{d.baldes}</span>
+                <span className="suave pequeno">
+                  Llegó {hora(d.llegada)} · salió {hora(d.salida)}
+                </span>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
@@ -211,6 +260,8 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
 
       {hoja?.tipo === 'llegada' && (
         <Llegada
+          voc={voc}
+          ocupados={ocupados}
           maestros={props.maestros}
           sede={sede}
           bloque={hoja.bloque}
@@ -223,6 +274,8 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
             const llegada = ahoraIso();
             const llamado = estado.llamados[b];
             setHoja(null);
+            vibrar();
+            avisar(`Llegada de ${t.nombre} a ${nombre(b)} · ${hora(llegada)}`);
             void actualizar(
               (e) => {
                 const { [b]: _, ...llamados } = e.llamados;
@@ -257,6 +310,7 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
 
       {hoja?.tipo === 'salida' && estado.enBloque[hoja.bloque] && (
         <Salida
+          voc={voc}
           maestros={props.maestros}
           recientes={estado.cuentasRecientes}
           titulo={`Salida de ${nombre(hoja.bloque)}`}
@@ -267,6 +321,8 @@ export function Despacho(props: { sesion: Sesion; maestros: Maestros }) {
             const salida = ahoraIso();
             const baldes = contenido.reduce((a, x) => a + x.baldes, 0);
             setHoja(null);
+            vibrar();
+            avisar(`Salida registrada · ${baldes} baldes`);
             void actualizar(
               (e) => {
                 const { [b]: _, ...enBloque } = e.enBloque;
@@ -325,7 +381,18 @@ function ElegirBloques(props: {
   const [sel, setSel] = useState<number[]>(props.elegidos);
   const alternar = (id: number) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
   return (
-    <Hoja titulo="¿En qué bloques anota hoy?" alCerrar={props.alCerrar}>
+    <Hoja
+      titulo="¿En qué bloques anota hoy?"
+      alCerrar={props.alCerrar}
+      pie={
+        <button className="boton primario bloque" disabled={!sel.length} onClick={() => props.alGuardar(sel)}>
+          {sel.length
+            ? `Guardar ${sel.length} ${sel.length === 1 ? 'bloque' : 'bloques'}`
+            : 'Elija al menos un bloque'}
+        </button>
+      }
+    >
+      <p className="suave">Puede elegir varios. Se recuerdan para mañana.</p>
       <div className="cuadricula">
         {props.bloques.map((b) => (
           <button
@@ -339,14 +406,13 @@ function ElegirBloques(props: {
           </button>
         ))}
       </div>
-      <button className="boton primario bloque" disabled={!sel.length} onClick={() => props.alGuardar(sel)}>
-        Guardar ({sel.length})
-      </button>
     </Hoja>
   );
 }
 
 function Llegada(props: {
+  voc: Vocabulario;
+  ocupados: Record<string, string>;
   maestros: Maestros;
   sede: string;
   bloque: number;
@@ -360,35 +426,61 @@ function Llegada(props: {
   const [destino, setDestino] = useState<number | null>(
     props.maestros.destino_sugerido[props.bloque] ?? destinos[0]?.id ?? null,
   );
+  const falta =
+    t === null ? `Elija el ${props.voc.persona}` : destino === null ? 'Elija la poscosecha' : null;
   return (
-    <Hoja titulo={`¿Quién llegó a ${props.nombreBloque}?`} alCerrar={props.alCerrar}>
-      <Opciones
-        opciones={transportadores.map((x) => ({ valor: x.id, texto: x.nombre }))}
+    <Hoja
+      titulo={`¿Quién llegó a ${props.nombreBloque}?`}
+      alCerrar={props.alCerrar}
+      pie={
+        <>
+          <button
+            className="boton primario gigante"
+            disabled={!!falta}
+            onClick={() => props.alConfirmar(t!, destino!)}
+          >
+            {falta ?? 'Confirmar llegada'}
+          </button>
+        </>
+      }
+    >
+      <OpcionesFila
+        etiqueta={props.voc.personas}
+        opciones={transportadores.map((x) => ({
+          valor: x.id,
+          texto: x.nombre,
+          nota: props.ocupados[x.nombre] ? `En ${props.ocupados[x.nombre]}` : undefined,
+          ocupado: !!props.ocupados[x.nombre],
+        }))}
         elegida={t}
         alElegir={setT}
       />
+      {!transportadores.length && (
+        <div className="aviso">
+          No hay {props.voc.personas} cargados en la sede. Pida al jefe que los cree.
+        </div>
+      )}
       {destinos.length > 1 && (
         <>
           <h3>Lleva la flor a</h3>
-          <Opciones
-            opciones={destinos.map((d) => ({ valor: d.id, texto: d.nombre }))}
+          <OpcionesFila
+            etiqueta="Poscosecha de destino"
+            opciones={destinos.map((d) => ({
+              valor: d.id,
+              texto: d.nombre,
+              nota: props.maestros.destino_sugerido[props.bloque] === d.id ? 'Más cerca' : undefined,
+            }))}
             elegida={destino}
             alElegir={setDestino}
           />
         </>
       )}
-      <button
-        className="boton primario gigante"
-        disabled={t === null || destino === null}
-        onClick={() => props.alConfirmar(t!, destino!)}
-      >
-        Confirmar llegada
-      </button>
     </Hoja>
   );
 }
 
 function Salida(props: {
+  voc: Vocabulario;
   maestros: Maestros;
   recientes: string[];
   titulo: string;
@@ -408,40 +500,59 @@ function Salida(props: {
   const contenido = Object.entries(baldes)
     .filter(([, n]) => n > 0)
     .map(([cuenta, n]) => ({ cuenta, baldes: n }));
+  // En tractor las cargas son de decenas de baldes: se ofrecen saltos de 5 y 10.
+  const atajos = props.voc.medio === 'tractor' ? [5, 10] : undefined;
 
   return (
-    <Hoja titulo={props.titulo} alCerrar={props.alCerrar}>
-      <p className="suave">Baldes por cuenta o cliente.</p>
+    <Hoja
+      titulo={props.titulo}
+      alCerrar={props.alCerrar}
+      pie={
+        <>
+          {contenido.length > 1 && (
+            <div className="ayuda">
+              {contenido.length} cuentas · {total} baldes
+            </div>
+          )}
+          <button
+            className="boton primario gigante"
+            disabled={!total}
+            onClick={() => props.alConfirmar(contenido)}
+          >
+            {total ? `Confirmar salida · ${total} baldes` : 'Anote los baldes de al menos una cuenta'}
+          </button>
+        </>
+      }
+    >
+      <p className="suave">Toque el número para escribirlo, o use + y −.</p>
       {props.maestros.cuentas.length > 6 && (
         <input
+          type="search"
           placeholder="Buscar cuenta"
           value={buscar}
           onChange={(e) => setBuscar(e.target.value)}
           aria-label="Buscar cuenta"
         />
       )}
-      {cuentas.map((c) => (
-        <div key={c.codigo} className="pila" style={{ gap: 4 }}>
-          <span>
-            <strong>{c.nombre}</strong> <span className="suave pequeno">{c.codigo}</span>
-          </span>
-          <Contador
-            etiqueta={`Baldes de ${c.nombre}`}
-            valor={baldes[c.codigo] ?? 0}
-            alCambiar={(n) => setBaldes((b) => ({ ...b, [c.codigo]: n }))}
-          />
-        </div>
-      ))}
+      <div>
+        {cuentas.map((c) => (
+          <div key={c.codigo} className="cuenta-fila">
+            <div className="nombre">
+              <strong>{c.nombre}</strong>
+              <span className="suave pequeno">{c.codigo}</span>
+            </div>
+            <Contador
+              etiqueta={`Baldes de ${c.nombre}`}
+              valor={baldes[c.codigo] ?? 0}
+              atajos={atajos}
+              alCambiar={(n) => setBaldes((b) => ({ ...b, [c.codigo]: n }))}
+            />
+          </div>
+        ))}
+      </div>
       {!props.maestros.cuentas.length && (
         <div className="aviso">No hay cuentas cargadas. Pida al administrador que las cargue.</div>
       )}
-      <button
-        className="boton primario gigante"
-        disabled={!total}
-        onClick={() => props.alConfirmar(contenido)}
-      >
-        Confirmar salida · {total} baldes
-      </button>
     </Hoja>
   );
 }
