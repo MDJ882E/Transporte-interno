@@ -115,7 +115,7 @@ export function Tablero(props: { sesion: Sesion; maestros: Maestros }) {
               destacado
               titulo="Viajes entregados hoy"
               valor={String(datos.viajes_entregados)}
-              meta={`${n(datos.viajes_por_transportador)} por ${voc.persona} · ${datos.transportadores_activos} ${voc.personas} activos${datos.viajes_incompletos ? ` · ${datos.viajes_incompletos} sin llegada a poscosecha` : ''}`}
+              meta={`${n(datos.viajes_por_transportador)} por ${voc.persona} · ${datos.transportadores_activos} ${datos.transportadores_activos === 1 ? `${voc.persona} activo` : `${voc.personas} activos`}${datos.viajes_incompletos ? ` · ${datos.viajes_incompletos} sin llegada a poscosecha` : ''}`}
             />
             <Kpi
               titulo="Ciclo promedio"

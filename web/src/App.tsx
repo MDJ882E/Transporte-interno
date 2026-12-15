@@ -12,8 +12,10 @@ import { Tablero } from './pantallas/Tablero';
 import { ImportarLecturas } from './pantallas/ImportarLecturas';
 import { Administracion } from './pantallas/Administracion';
 import { Correcciones } from './pantallas/Correcciones';
+import { Rutas } from './pantallas/Rutas';
+import { RUTAS_DISPONIBLES } from './lib/rutas';
 
-type Vista = 'despacho' | 'turno' | 'tablero' | 'lecturas' | 'correcciones' | 'administracion';
+type Vista = 'despacho' | 'turno' | 'tablero' | 'rutas' | 'lecturas' | 'correcciones' | 'administracion';
 
 const VISTAS: Record<Rol, Vista[]> = {
   transportador: ['turno'],
@@ -26,6 +28,7 @@ const VISTAS: Record<Rol, Vista[]> = {
 
 /** Nombre corto para la barra inferior (cabe en un celular de 360 px). */
 const NOMBRE_CORTO: Record<Vista, string> = {
+  rutas: 'Rutas',
   despacho: 'Despacho',
   turno: 'Mi turno',
   tablero: 'Tablero',
@@ -35,6 +38,7 @@ const NOMBRE_CORTO: Record<Vista, string> = {
 };
 
 const NOMBRE_VISTA: Record<Vista, string> = {
+  rutas: 'Rutas de los tractores',
   despacho: 'Despacho',
   turno: 'Mi turno',
   tablero: 'Tablero',
@@ -42,6 +46,16 @@ const NOMBRE_VISTA: Record<Vista, string> = {
   correcciones: 'Correcciones',
   administracion: 'Usuarios y equipos',
 };
+
+/** Vistas del usuario. Las rutas aparecen al jefe de una sede con tractores (y al administrador). */
+function vistasDe(s: Sesion, m: Maestros | null): Vista[] {
+  const base = VISTAS[s.usuario.rol];
+  const medio = m?.sedes.find((x) => x.id === s.usuario.sede_id)?.medio;
+  const conRutas =
+    RUTAS_DISPONIBLES &&
+    (s.usuario.rol === 'admin' || (s.usuario.rol === 'jefe_sede' && medio === 'tractor'));
+  return conRutas ? [base[0]!, 'rutas', ...base.slice(1)] : base;
+}
 
 export function App() {
   const [cargando, setCargando] = useState(true);
@@ -78,8 +92,8 @@ export function App() {
 
   useEffect(() => {
     if (sesion)
-      setVista((v) => (v && VISTAS[sesion.usuario.rol].includes(v) ? v : VISTAS[sesion.usuario.rol][0]!));
-  }, [sesion]);
+      setVista((v) => (v && vistasDe(sesion, maestros).includes(v) ? v : vistasDe(sesion, maestros)[0]!));
+  }, [sesion, maestros]);
 
   async function alIngresar(s: Sesion) {
     await guardar('sesion', s);
@@ -109,7 +123,7 @@ export function App() {
   if (cargando) return null;
   if (!sesion) return <Ingreso alIngresar={alIngresar} />;
 
-  const vistas = VISTAS[sesion.usuario.rol];
+  const vistas = vistasDe(sesion, maestros);
   const sedeNombre = sesion.usuario.sede_id
     ? (maestros?.sedes.find((x) => x.id === sesion.usuario.sede_id)?.nombre ?? sesion.usuario.sede_id)
     : 'Todas las sedes';
@@ -159,6 +173,7 @@ export function App() {
       </div>
       {maestros && vista === 'despacho' && <Despacho sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'turno' && <Transportador sesion={sesion} maestros={maestros} />}
+      {maestros && vista === 'rutas' && <Rutas sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'tablero' && <Tablero sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'lecturas' && <ImportarLecturas sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'correcciones' && <Correcciones sesion={sesion} maestros={maestros} />}

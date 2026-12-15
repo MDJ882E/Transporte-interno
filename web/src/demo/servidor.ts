@@ -136,6 +136,29 @@ interface Cambio {
   usuario_id: number;
   en: string;
 }
+interface Parada {
+  bloque_id: number;
+  baldes_plan: number;
+  viaje_id: string | null;
+  llegada: string | null;
+  salida: string | null;
+  baldes_real: number | null;
+}
+interface Ruta {
+  id: string;
+  sede_id: string;
+  transportador_id: number;
+  recurso_id: number | null;
+  hora_plan: string;
+  destino_id: number;
+  paradas: Parada[];
+  estado: 'programada' | 'en_curso' | 'completada' | 'cancelada';
+  llegada_poscosecha: string | null;
+  fin_descargue: string | null;
+  nota: string | null;
+  creado_por: number;
+  creado_en: string;
+}
 interface Estado {
   sedes: Sede[];
   usuarios: Usuario[];
@@ -151,6 +174,7 @@ interface Estado {
   recibos: Recibo[];
   lecturas: Lectura[];
   cambios: Cambio[];
+  rutas: Ruta[];
   ops: string[];
   sec: number;
 }
@@ -180,6 +204,11 @@ const TIPOS_RECURSO: Record<Medio, string[]> = { cable_via: ['garrucha'], tracto
 // ------------------------------------------------------------------ utilidades
 
 const uuid = () => crypto.randomUUID();
+/** Hora de la operación: al reproducir el registro compartido es la hora en que se hizo, no la actual. */
+let reloj: number | null = null;
+const ahora = () => reloj ?? Date.now();
+/** Id generado por el servidor simulado: determinístico, para que todos los equipos lleguen al mismo estado. */
+const idServidor = (e: Estado) => `00000000-0000-4000-8000-${String(e.sec++).padStart(12, '0')}`;
 const hoyLocal = () => new Date(Date.now() + OFFSET_MS).toISOString().slice(0, 10);
 const ventanaDia = (fecha: string) => {
   const desde = new Date(`${fecha}T00:00:00${OFFSET}`).getTime();
@@ -200,7 +229,7 @@ class Rechazo extends Error {}
 
 // ------------------------------------------------------------------ datos iniciales (ficticios)
 
-function datosIniciales(): Estado {
+function datosIniciales(conMovimiento = true): Estado {
   const e: Estado = {
     sedes: [
       {
@@ -245,6 +274,7 @@ function datosIniciales(): Estado {
     recibos: [],
     lecturas: [],
     cambios: [],
+    rutas: [],
     ops: [],
     sec: 1,
   };
@@ -306,10 +336,13 @@ function datosIniciales(): Estado {
   const recurso = (sede: string, codigo: string, tipo: string, capacidad: number | null) =>
     e.recursos.push({ id: rid++, sede_id: sede, codigo, tipo, capacidad, activo: true });
   ['G01', 'G02', 'G03'].forEach((c) => recurso('OL', c, 'garrucha', 1));
-  recurso('FE', 'TR1', 'tractor', null);
-  recurso('FE', 'TR2', 'tractor', null);
+  recurso('FE', 'TR1', 'tractor', 80);
+  recurso('FE', 'TR2', 'tractor', 80);
   recurso('FE', 'RM1', 'remolque', 80);
   recurso('FE', 'RM2', 'remolque', 80);
+
+  // En el piloto en seco se parte sin movimiento: solo lo que registren las personas.
+  if (!conMovimiento) return e;
 
   // Movimiento simulado del día: viajes con sus eventos hasta la hora actual.
   const ahora = Date.now();
@@ -420,13 +453,82 @@ function datosIniciales(): Estado {
 
 let memoria: Estado | null = null;
 
+/**
+ * Piloto en seco: varios equipos comparten los datos. Cada cambio (POST, PATCH) se guarda como una
+ * operación en una base compartida, y cada equipo llega al mismo estado reproduciendo las operaciones
+ * en orden sobre los mismos datos maestros, con la hora en que se hicieron.
+ */
+export interface OperacionCompartida {
+  id: string;
+  ts: number;
+  metodo: string;
+  ruta: string;
+  cuerpo: string | null;
+  usuario_id: number;
+}
+let compartido: {
+  ops: Map<string, OperacionCompartida>;
+  escribir: (op: OperacionCompartida) => Promise<void>;
+} | null = null;
+
+export function usarCompartido(escribir: (op: OperacionCompartida) => Promise<void>) {
+  compartido = { ops: new Map(), escribir };
+  memoria = null;
+}
+
+/** Recibe las operaciones guardadas (propias y de otros equipos) y rehace el estado. */
+export function recibirOperaciones(lista: OperacionCompartida[]) {
+  if (!compartido) return;
+  let nuevas = false;
+  for (const op of lista)
+    if (!compartido.ops.has(op.id)) {
+      compartido.ops.set(op.id, op);
+      nuevas = true;
+    }
+  if (nuevas) memoria = null;
+  return nuevas;
+}
+
+export function esCompartido() {
+  return compartido !== null;
+}
+
+function reproducir(ops: Iterable<OperacionCompartida>): Estado {
+  const e = datosIniciales(false);
+  const ordenadas = [...ops].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
+  for (const op of ordenadas) aplicarOperacion(e, op);
+  return e;
+}
+
+function aplicarOperacion(e: Estado, op: OperacionCompartida) {
+  const u = e.usuarios.find((x) => x.id === op.usuario_id && x.activo) ?? null;
+  reloj = op.ts;
+  try {
+    atender(
+      e,
+      op.metodo,
+      new URL(op.ruta, 'https://demo.local'),
+      op.cuerpo ? JSON.parse(op.cuerpo) : undefined,
+      u,
+    );
+  } catch {
+    /* una operación que hoy se rechaza también se rechazó al hacerla */
+  } finally {
+    reloj = null;
+  }
+}
+
 function cargar(): Estado {
   if (memoria) return memoria;
+  if (compartido) return (memoria = reproducir(compartido.ops.values()));
   try {
     const guardado = localStorage.getItem(CLAVE);
     if (guardado) {
       const e = JSON.parse(guardado) as Estado & { dia?: string };
-      if (e.dia === hoyLocal()) return (memoria = e);
+      if (e.dia === hoyLocal()) {
+        e.rutas ??= [];
+        return (memoria = e);
+      }
     }
   } catch {
     /* sin almacenamiento: se trabaja en memoria */
@@ -437,6 +539,7 @@ function cargar(): Estado {
 }
 
 function persistir() {
+  if (compartido) return;
   try {
     localStorage.setItem(CLAVE, JSON.stringify({ ...memoria, dia: hoyLocal() }));
   } catch {
@@ -496,7 +599,7 @@ function emparejarPendientes(e: Estado, sede: string, desde: number, hasta: numb
     }
     if (!e.recibos.some((r) => r.viaje_id === viajeId))
       e.recibos.push({
-        id: uuid(),
+        id: idServidor(e),
         viaje_id: viajeId,
         ocurrido_en: l.ocurrido_en,
         cantidad: l.baldes,
@@ -621,9 +724,9 @@ const PERMISOS: Record<Operacion['tipo'], readonly Rol[]> = {
 
 function validarHora(h: string) {
   const x = t(h);
-  if (x > Date.now() + 10 * 60_000)
+  if (x > ahora() + 10 * 60_000)
     throw new Rechazo('La hora del teléfono está adelantada; revise la hora del equipo.');
-  if (x < Date.now() - 72 * 3_600_000)
+  if (x < ahora() - 72 * 3_600_000)
     throw new Rechazo('Registro con más de 72 horas; debe corregirlo el jefe de sede.');
 }
 
@@ -855,7 +958,7 @@ function corregirViaje(e: Estado, id: string, u: Usuario, c: Record<string, unkn
   for (const tipo of EVENTOS_VIAJE) {
     const h = nuevo.eventos[tipo];
     if (!h) continue;
-    if (t(h) > Date.now() + 10 * 60_000) throw new Http(400, 'Una hora corregida está en el futuro.');
+    if (t(h) > ahora() + 10 * 60_000) throw new Http(400, 'Una hora corregida está en el futuro.');
     if (t(h) < previo)
       throw new Http(400, 'Las horas deben seguir el orden del viaje (llegada, salida, poscosecha…).');
     previo = t(h);
@@ -921,8 +1024,20 @@ function registrarCambio(
     despues,
     motivo,
     usuario_id: usuario,
-    en: iso(Date.now()),
+    en: iso(ahora()),
   });
+}
+
+function vistaRuta(e: Estado, r: Ruta) {
+  const recurso = e.recursos.find((x) => x.id === r.recurso_id);
+  return {
+    ...r,
+    transportador: nombre(e, r.transportador_id),
+    recurso: recurso?.codigo ?? null,
+    capacidad: recurso?.capacidad ?? null,
+    destino: punto(e, r.destino_id)?.nombre ?? '',
+    paradas: r.paradas.map((p) => ({ ...p, bloque: punto(e, p.bloque_id)?.nombre ?? '' })),
+  };
 }
 
 // ------------------------------------------------------------------ enrutador
@@ -1331,6 +1446,179 @@ function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuari
     return { cuerpo: { ok: true } };
   }
 
+  // Rutas asignadas por el jefe de sede al tractorista (piloto en seco de Caribe)
+  if (ruta === '/api/rutas' && metodo === 'GET') {
+    const yo = requiere(u);
+    const sede = sedeConsulta(yo, q.get('sede'));
+    const { desde, hasta } = ventanaDia(q.get('fecha') ?? hoyLocal());
+    return {
+      cuerpo: e.rutas
+        .filter(
+          (r) =>
+            r.sede_id === sede &&
+            t(r.hora_plan) >= desde &&
+            t(r.hora_plan) < hasta &&
+            (yo.rol !== 'transportador' || r.transportador_id === yo.id),
+        )
+        .sort((a, z) => t(a.hora_plan) - t(z.hora_plan))
+        .map((r) => vistaRuta(e, r)),
+    };
+  }
+  if (ruta === '/api/rutas' && metodo === 'POST') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const sede = yo.sede_id ?? (b.sede_id as string | undefined) ?? null;
+    if (!sede) throw new Http(400, 'Indique la sede.');
+    const paradas = Array.isArray(b.paradas)
+      ? (b.paradas as { bloque_id: number; baldes_plan: number }[])
+      : [];
+    const transportador = e.usuarios.find(
+      (x) => x.id === b.transportador_id && x.sede_id === sede && x.rol === 'transportador' && x.activo,
+    );
+    if (!transportador) throw new Http(400, 'Elija el tractorista.');
+    if (!paradas.length) throw new Http(400, 'Agregue al menos un bloque.');
+    if (new Set(paradas.map((p) => p.bloque_id)).size !== paradas.length)
+      throw new Http(400, 'Un bloque está repetido en la ruta.');
+    for (const p of paradas) {
+      if (!e.puntos.some((x) => x.id === p.bloque_id && x.sede_id === sede && x.tipo === 'bloque'))
+        throw new Http(400, 'Un bloque no es de la sede.');
+      if (!Number.isInteger(p.baldes_plan) || p.baldes_plan < 0) throw new Http(400, 'Baldes inválidos.');
+    }
+    const recurso = b.recurso_id === null || b.recurso_id === undefined ? null : Number(b.recurso_id);
+    if (recurso !== null && !e.recursos.some((r) => r.id === recurso && r.sede_id === sede))
+      throw new Http(400, 'El equipo no es de la sede.');
+    const destino = e.puntos.find((x) => x.sede_id === sede && x.tipo === 'poscosecha' && x.activo);
+    if (!destino) throw new Http(400, 'La sede no tiene poscosecha.');
+    if (typeof b.hora_plan !== 'string' || Number.isNaN(t(b.hora_plan)))
+      throw new Http(400, 'Indique la hora.');
+    const id = typeof b.id === 'string' && /^[0-9a-f-]{36}$/i.test(b.id) ? b.id.toLowerCase() : idServidor(e);
+    if (e.rutas.some((r) => r.id === id)) return { estado: 201, cuerpo: { id } };
+    e.rutas.push({
+      id,
+      sede_id: sede,
+      transportador_id: transportador.id,
+      recurso_id: recurso,
+      hora_plan: iso(t(b.hora_plan)),
+      destino_id: destino.id,
+      paradas: paradas.map((p) => ({
+        bloque_id: p.bloque_id,
+        baldes_plan: p.baldes_plan,
+        viaje_id: null,
+        llegada: null,
+        salida: null,
+        baldes_real: null,
+      })),
+      estado: 'programada',
+      llegada_poscosecha: null,
+      fin_descargue: null,
+      nota: typeof b.nota === 'string' && b.nota.trim() ? b.nota.trim().slice(0, 200) : null,
+      creado_por: yo.id,
+      creado_en: iso(ahora()),
+    });
+    return { estado: 201, cuerpo: { id } };
+  }
+  if ((m = ruta.match(/^\/api\/rutas\/([0-9a-f-]+)$/i)) && metodo === 'PATCH') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const r = e.rutas.find((x) => x.id === m![1]!.toLowerCase());
+    if (!r || !(yo.rol === 'admin' || yo.sede_id === r.sede_id)) throw new Http(404, 'Ruta no encontrada.');
+    if (b.estado === 'cancelada') {
+      if (r.estado === 'completada') throw new Http(400, 'La ruta ya se completó.');
+      r.estado = 'cancelada';
+    }
+    return { cuerpo: vistaRuta(e, r) };
+  }
+  if ((m = ruta.match(/^\/api\/rutas\/([0-9a-f-]+)\/avance$/i)) && metodo === 'POST') {
+    const yo = requiere(u, 'transportador', 'jefe_sede', 'admin');
+    const r = e.rutas.find((x) => x.id === m![1]!.toLowerCase());
+    if (
+      !r ||
+      (yo.rol === 'transportador'
+        ? r.transportador_id !== yo.id
+        : yo.rol === 'jefe_sede' && yo.sede_id !== r.sede_id)
+    )
+      throw new Http(404, 'Ruta no encontrada.');
+    if (r.estado === 'cancelada' || r.estado === 'completada')
+      throw new Http(400, 'La ruta ya no está activa.');
+    const cuando = typeof b.ocurrido_en === 'string' ? iso(t(b.ocurrido_en)) : iso(ahora());
+    if (t(cuando) > ahora() + 10 * 60_000) throw new Http(400, 'La hora del teléfono está adelantada.');
+    const enBloque = r.paradas.find((p) => p.llegada && !p.salida);
+    const parada = r.paradas.find((p) => p.bloque_id === b.bloque_id);
+    const evento = (v: Viaje, tipo: TipoEvento) => {
+      if (!v.eventos[tipo]) v.eventos[tipo] = cuando;
+    };
+    switch (b.accion) {
+      case 'llegada_bloque': {
+        if (!parada) throw new Http(400, 'El bloque no está en la ruta.');
+        if (enBloque)
+          throw new Http(400, `Primero registre la salida de ${punto(e, enBloque.bloque_id)?.nombre}.`);
+        if (parada.llegada) throw new Http(400, 'Ya registró la llegada a ese bloque.');
+        if (r.llegada_poscosecha) throw new Http(400, 'La ruta ya llegó a poscosecha.');
+        const v: Viaje = {
+          id: idServidor(e),
+          sede_id: r.sede_id,
+          transportador_id: r.transportador_id,
+          recurso_id: r.recurso_id,
+          llamado_id: null,
+          origen_id: parada.bloque_id,
+          destino_id: r.destino_id,
+          producto: 'flor',
+          cantidad: parada.baldes_plan,
+          unidad: 'balde',
+          creado_en: cuando,
+          anulado: false,
+          eventos: {},
+          desde_lectura: [],
+          contenido: [],
+        };
+        e.viajes.push(v);
+        evento(v, 'llegada_bloque');
+        parada.viaje_id = v.id;
+        parada.llegada = cuando;
+        r.estado = 'en_curso';
+        break;
+      }
+      case 'salida_bloque': {
+        if (!parada || parada !== enBloque) throw new Http(400, 'Registre primero la llegada a ese bloque.');
+        const baldes = Number(b.baldes);
+        if (!Number.isInteger(baldes) || baldes < 0) throw new Http(400, 'Indique los baldes cargados.');
+        parada.salida = cuando;
+        parada.baldes_real = baldes;
+        const v = e.viajes.find((x) => x.id === parada.viaje_id)!;
+        v.cantidad = baldes;
+        evento(v, 'salida_bloque');
+        break;
+      }
+      case 'llegada_poscosecha': {
+        if (enBloque)
+          throw new Http(400, `Primero registre la salida de ${punto(e, enBloque.bloque_id)?.nombre}.`);
+        if (!r.paradas.some((p) => p.salida)) throw new Http(400, 'Aún no ha cargado en ningún bloque.');
+        if (r.llegada_poscosecha) throw new Http(400, 'Ya registró la llegada a poscosecha.');
+        r.llegada_poscosecha = cuando;
+        for (const p of r.paradas)
+          if (p.viaje_id)
+            evento(
+              e.viajes.find((x) => x.id === p.viaje_id)!,
+              'llegada_destino',
+            );
+        break;
+      }
+      case 'fin_descargue': {
+        if (!r.llegada_poscosecha) throw new Http(400, 'Registre primero la llegada a poscosecha.');
+        r.fin_descargue = cuando;
+        r.estado = 'completada';
+        for (const p of r.paradas)
+          if (p.viaje_id)
+            evento(
+              e.viajes.find((x) => x.id === p.viaje_id)!,
+              'fin_descargue',
+            );
+        break;
+      }
+      default:
+        throw new Http(400, 'Acción desconocida.');
+    }
+    return { cuerpo: vistaRuta(e, r) };
+  }
+
   throw new Http(404, 'Función no disponible en la demo.');
 }
 
@@ -1351,14 +1639,41 @@ export async function responder(entrada: string, init: RequestInit = {}): Promis
       return json(400, { error: 'Cuerpo inválido' });
     }
   }
+  const cambia = metodo !== 'GET' && url.pathname !== '/api/sesion';
+  const op: OperacionCompartida | null =
+    compartido && cambia && u
+      ? {
+          id: uuid(),
+          ts: Date.now(),
+          metodo,
+          ruta: url.pathname + url.search,
+          cuerpo: typeof init.body === 'string' ? init.body : null,
+          usuario_id: u.id,
+        }
+      : null;
   try {
+    if (op) reloj = op.ts;
     const r = atender(e, metodo, url, cuerpo, u);
+    reloj = null;
+    if (op && compartido) {
+      // Se guarda antes de responder: si no se pudo guardar, el teléfono lo reintenta.
+      try {
+        await compartido.escribir(op);
+        compartido.ops.set(op.id, op);
+      } catch {
+        memoria = null;
+        return json(503, { error: 'No se pudo guardar en la base compartida. Se reintentará.' });
+      }
+    }
     persistir();
     if (r.csv !== undefined)
       return new Response(r.csv, { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8' } });
     return json(r.estado ?? 200, r.cuerpo);
   } catch (err) {
-    persistir();
+    reloj = null;
+    // Un rechazo pudo dejar cambios a medias en memoria: se rehace el estado.
+    if (compartido) memoria = null;
+    else persistir();
     if (err instanceof Http) return json(err.estado, { error: err.message });
     console.error(err);
     return json(500, { error: 'Error interno de la demo.' });

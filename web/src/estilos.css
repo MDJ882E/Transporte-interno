@@ -326,3 +326,27 @@ input.cambiado { border-color: var(--ambar-fuerte); background: var(--ambar-clar
   padding-top: max(4px, env(safe-area-inset-top));
 }
 .aviso-demo button { background: none; border: 0; color: inherit; text-decoration: underline; font-weight: 700; min-height: 36px; padding: 0 4px; cursor: pointer; }
+.cargando { text-align: center; padding: 40vh 16px 0; color: var(--tinta-suave); font-weight: 600; }
+
+/* ---------- Rutas (piloto en seco de Caribe) ---------- */
+.paradas { list-style: none; margin: 0; padding: 0 0 0 4px; display: grid; gap: 0; }
+.paradas li { position: relative; display: grid; gap: 2px; padding: 8px 0 8px 28px; border-left: 3px solid var(--borde-suave); margin-left: 9px; }
+.paradas li::before { content: ''; position: absolute; left: -12px; top: 11px; width: 18px; height: 18px; border-radius: 50%; background: var(--superficie); border: 3px solid var(--borde); }
+.paradas li:last-child { border-left-color: transparent; }
+.paradas li.hecho { border-left-color: var(--verde-medio); }
+.paradas li.hecho::before { background: var(--verde-medio); border-color: var(--verde-medio); }
+.paradas li.actual::before { background: var(--ambar-fuerte); border-color: var(--ambar); }
+.paradas li b { font-size: 1.02rem; }
+.paradas li span { font-size: .9rem; color: var(--tinta-suave); }
+.paradas li.actual span { color: var(--ambar); font-weight: 650; }
+.opcion.numerada { position: relative; }
+.opcion.numerada[data-orden]::before { content: attr(data-orden); position: absolute; top: -8px; left: -8px; width: 26px; height: 26px; border-radius: 50%; background: var(--verde); color: #fff; display: grid; place-items: center; font-size: .85rem; }
+.opcion.numerada[aria-pressed='true']::before { content: attr(data-orden); }
+.medidor { display: grid; gap: 4px; }
+.medidor .pista { height: 12px; border-radius: 6px; background: var(--deshabilitado); overflow: hidden; }
+.medidor .relleno { height: 100%; background: var(--verde-medio); border-radius: 6px; }
+.medidor .relleno.excedido { background: var(--rojo); }
+.texto-peligro { color: var(--rojo); font-weight: 700; }
+.dos-columnas { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: start; }
+.enlace:disabled { color: #8a938e; text-decoration: none; cursor: default; }
+.ruta-mia { border: 2px solid var(--verde); }
