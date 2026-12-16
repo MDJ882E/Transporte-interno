@@ -1,11 +1,16 @@
 // Rutas asignadas al tractorista: ve los bloques en orden con los baldes esperados y marca cada paso
 // (llegada y salida de cada bloque, llegada a poscosecha y fin del descargue).
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import type { Sesion } from '@shared/dominio';
 import { api, ErrorApi, post } from '../lib/api';
+import { hayMapa } from '../lib/mapa/datos';
+import { recorridoDeRuta } from '../lib/mapa/recorrido';
 import { alCambiarDatos, baldesPlan, siguientePaso, type AccionRuta, type Ruta } from '../lib/rutas';
 import { vibrar } from '../lib/vocabulario';
 import { Contador, Hoja, avisar, hora } from '../ui';
+
+// El mapa (Leaflet y la red vial) se descarga solo cuando hay una ruta que mostrar.
+const MapaRuta = lazy(() => import('./MapaRuta'));
 
 const hoy = () => new Date(Date.now() - 5 * 3_600_000).toISOString().slice(0, 10);
 
@@ -143,6 +148,23 @@ function RutaActual(props: {
           ? { texto: `Llegué a ${r.destino}`, ayuda: 'Toda la carga va a poscosecha' }
           : { texto: 'Terminé de descargar', ayuda: 'Cierra la ruta' };
   const pendientes = r.paradas.filter((p) => !p.llegada);
+  const accion = boton && paso && (
+    <button
+      className="boton primario gigante"
+      disabled={props.enviando}
+      onClick={() =>
+        paso.accion === 'salida_bloque'
+          ? props.alSalir(paso.parada!)
+          : props.alAvanzar(paso.accion, paso.parada ? { bloque_id: paso.parada.bloque_id } : {})
+      }
+    >
+      <span className="texto">
+        {props.enviando ? 'Registrando…' : boton.texto}
+        <small>{boton.ayuda}</small>
+      </span>
+    </button>
+  );
+  const recorrido = recorridoDeRuta(r);
 
   return (
     <article className="tarjeta pila ruta-mia">
@@ -157,6 +179,18 @@ function RutaActual(props: {
         {r.paradas.length === 1 ? 'bloque' : 'bloques'}
       </p>
       {r.nota && <div className="aviso">Nota del jefe: {r.nota}</div>}
+      {hayMapa(r.sede_id) && (
+        <Suspense fallback={<div className="mapa-ruta" style={{ height: 260 }} />}>
+          <MapaRuta
+            sede={r.sede_id}
+            paradas={recorrido.paradas}
+            tramoActual={recorrido.tramoActual}
+            enBloque={recorrido.enBloque}
+            navegar
+            accion={accion}
+          />
+        </Suspense>
+      )}
       <ol className="paradas">
         {r.paradas.map((p) => (
           <li
@@ -178,22 +212,7 @@ function RutaActual(props: {
           <span>{r.llegada_poscosecha ? `Llegó ${hora(r.llegada_poscosecha)}` : 'Descargar'}</span>
         </li>
       </ol>
-      {boton && paso && (
-        <button
-          className="boton primario gigante"
-          disabled={props.enviando}
-          onClick={() =>
-            paso.accion === 'salida_bloque'
-              ? props.alSalir(paso.parada!)
-              : props.alAvanzar(paso.accion, paso.parada ? { bloque_id: paso.parada.bloque_id } : {})
-          }
-        >
-          <span className="texto">
-            {props.enviando ? 'Registrando…' : boton.texto}
-            <small>{boton.ayuda}</small>
-          </span>
-        </button>
-      )}
+      {accion}
       {paso?.accion === 'llegada_bloque' && pendientes.length > 1 && r.paradas.some((p) => p.salida) && (
         <button
           className="boton secundario bloque"

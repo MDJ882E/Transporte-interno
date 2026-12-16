@@ -13,3 +13,5 @@ __pycache__/
 # SQL de permisos generado por infra/azure/crear_recursos.sh
 permisos_*.sql
 web/dist-demo/
+# Cartografía real de las fincas (se genera con scripts/kml_a_mapa.mjs)
+web/mapas/
