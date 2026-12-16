@@ -6,6 +6,8 @@ export const RUTAS_DISPONIBLES = import.meta.env.MODE === 'demo';
 export interface ParadaRuta {
   bloque_id: number;
   bloque: string;
+  /** Código del punto en el mapa de la sede (B12). */
+  codigo?: string;
   baldes_plan: number;
   viaje_id: string | null;
   llegada: string | null;
@@ -23,6 +25,7 @@ export interface Ruta {
   capacidad: number | null;
   hora_plan: string;
   destino: string;
+  destino_codigo?: string;
   paradas: ParadaRuta[];
   estado: 'programada' | 'en_curso' | 'completada' | 'cancelada';
   llegada_poscosecha: string | null;
@@ -58,3 +61,28 @@ export function alCambiarDatos(f: () => void): () => void {
   window.addEventListener('demo:datos', f);
   return () => window.removeEventListener('demo:datos', f);
 }
+
+const OFFSET_MS = -5 * 3_600_000;
+/** Fecha de hoy en Colombia (YYYY-MM-DD). */
+export const hoyLocal = () => new Date(Date.now() + OFFSET_MS).toISOString().slice(0, 10);
+/** Próximo cuarto de hora, en hora local (HH:MM). */
+export function proximoCuarto() {
+  const local = new Date(Date.now() + OFFSET_MS + 15 * 60_000);
+  local.setUTCMinutes(Math.ceil(local.getUTCMinutes() / 15) * 15, 0, 0);
+  return local.toISOString().slice(11, 16);
+}
+/** Capacidad del tractor cuando el equipo no la tiene registrada (dato ficticio de la demo). */
+export const CAPACIDAD_POR_DEFECTO = 80;
+
+export interface RecursoSede {
+  id: number;
+  sede_id: string;
+  codigo: string;
+  tipo: string;
+  capacidad: number | null;
+  activo: boolean;
+}
+
+/** Bloques ordenados por número (Bloque 2 antes que Bloque 10). */
+export const porNumero = (a: { nombre: string }, b: { nombre: string }) =>
+  a.nombre.localeCompare(b.nombre, 'es', { numeric: true });

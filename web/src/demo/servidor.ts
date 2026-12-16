@@ -18,6 +18,27 @@ import {
 } from '@shared/dominio';
 import { calcularIndicadores, type ViajeEntrada } from '../../../api/src/indicadores';
 import { emparejar, VENTANA_EMPAREJAR_MIN } from '../../../api/src/emparejar';
+import { Red, type MapaSede } from '../lib/mapa/red';
+
+// Mapa de Caribe (web/mapas/FE.json, fuera del repositorio). Si está, la demo usa todos sus bloques y
+// las distancias reales por la red vial; si no, quedan los cuatro bloques ficticios.
+const MAPAS = import.meta.glob<MapaSede>('../../mapas/*.json', { eager: true, import: 'default' });
+let bloquesMapa: { codigo: string; metros: number }[] | null | undefined;
+function bloquesDelMapa(sede: string) {
+  if (bloquesMapa !== undefined) return bloquesMapa;
+  const mapa = Object.entries(MAPAS).find(([k]) => k.endsWith(`/${sede}.json`))?.[1];
+  if (!mapa) return (bloquesMapa = null);
+  const red = new Red(mapa);
+  bloquesMapa = Object.keys(mapa.puntos)
+    .filter((c) => /^B\d+$/.test(c))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+    .map((codigo) => {
+      // Promedio de ida y vuelta: la vuelta puede seguir la ruta oficial, que no siempre es la más corta.
+      const m = (red.tramo('POS', codigo).metros + red.tramo(codigo, 'POS').metros) / 2;
+      return { codigo, metros: Math.round(m) };
+    });
+  return bloquesMapa;
+}
 
 /** Igual que en la API: sin ceros a la izquierda ni minúsculas. */
 const normalizarCodigo = (c: string) =>
@@ -340,6 +361,19 @@ function datosIniciales(conMovimiento = true): Estado {
   recurso('FE', 'TR2', 'tractor', 80);
   recurso('FE', 'RM1', 'remolque', 80);
   recurso('FE', 'RM2', 'remolque', 80);
+
+  // Bloques reales de Caribe desde el mapa: se agregan al final para no cambiar los ids de lo anterior.
+  const delMapa = bloquesDelMapa('FE');
+  if (delMapa) {
+    const idsFE = new Set(e.puntos.filter((x) => x.sede_id === 'FE').map((x) => x.id));
+    e.distancias = e.distancias.filter((d) => !idsFE.has(d.origen_id));
+    for (const b of delMapa) {
+      const id =
+        e.puntos.find((x) => x.sede_id === 'FE' && x.codigo === b.codigo)?.id ??
+        punto('FE', b.codigo, `Bloque ${b.codigo.slice(1)}`, 'bloque');
+      distancia(id, pFE, b.metros, 200, 20);
+    }
+  }
 
   // En el piloto en seco se parte sin movimiento: solo lo que registren las personas.
   if (!conMovimiento) return e;
@@ -1036,7 +1070,12 @@ function vistaRuta(e: Estado, r: Ruta) {
     recurso: recurso?.codigo ?? null,
     capacidad: recurso?.capacidad ?? null,
     destino: punto(e, r.destino_id)?.nombre ?? '',
-    paradas: r.paradas.map((p) => ({ ...p, bloque: punto(e, p.bloque_id)?.nombre ?? '' })),
+    destino_codigo: punto(e, r.destino_id)?.codigo ?? '',
+    paradas: r.paradas.map((p) => ({
+      ...p,
+      bloque: punto(e, p.bloque_id)?.nombre ?? '',
+      codigo: punto(e, p.bloque_id)?.codigo ?? '',
+    })),
   };
 }
 

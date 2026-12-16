@@ -1,31 +1,32 @@
 // Rutas del día para la sede con tractores: el jefe de sede asigna a cada tractorista los bloques que
 // recoge, en orden y con los baldes esperados, y sigue el avance real de cada ruta.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import type { Maestros, Sesion } from '@shared/dominio';
 import { api, ErrorApi, post } from '../lib/api';
 import { nuevoId } from '../lib/registro';
-import { ESTADO_RUTA, alCambiarDatos, baldesPlan, baldesReal, siguientePaso, type Ruta } from '../lib/rutas';
+import { hayMapa, redDe } from '../lib/mapa/datos';
+import { mejorOrden } from '../lib/mapa/optimizar';
+import {
+  CAPACIDAD_POR_DEFECTO,
+  ESTADO_RUTA,
+  alCambiarDatos,
+  baldesPlan,
+  baldesReal,
+  hoyLocal,
+  porNumero,
+  proximoCuarto,
+  siguientePaso,
+  type RecursoSede,
+  type Ruta,
+} from '../lib/rutas';
 import { vibrar, vocabulario } from '../lib/vocabulario';
 import { Contador, Hoja, Opciones, OpcionesFila, avisar, hora, useReloj } from '../ui';
 
-const OFFSET_MS = -5 * 3_600_000;
-const hoy = () => new Date(Date.now() + OFFSET_MS).toISOString().slice(0, 10);
-/** Próximo cuarto de hora, en hora local (HH:MM). */
-function proximoCuarto() {
-  const local = new Date(Date.now() + OFFSET_MS + 15 * 60_000);
-  local.setUTCMinutes(Math.ceil(local.getUTCMinutes() / 15) * 15, 0, 0);
-  return local.toISOString().slice(11, 16);
-}
-const CAPACIDAD_POR_DEFECTO = 80;
-
-interface Recurso {
-  id: number;
-  sede_id: string;
-  codigo: string;
-  tipo: string;
-  capacidad: number | null;
-  activo: boolean;
-}
+const hoy = hoyLocal;
+type Recurso = RecursoSede;
+// El mapa y la propuesta de viajes se descargan solo cuando se usan.
+const MapaRuta = lazy(() => import('./MapaRuta'));
+const SugerirViajes = lazy(() => import('./SugerirViajes'));
 
 export function Rutas(props: { sesion: Sesion; maestros: Maestros }) {
   const sede =
@@ -34,6 +35,7 @@ export function Rutas(props: { sesion: Sesion; maestros: Maestros }) {
   const [rutas, setRutas] = useState<Ruta[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nueva, setNueva] = useState(false);
+  const [sugerir, setSugerir] = useState(false);
   const ahora = useReloj(30_000);
 
   const cargar = useCallback(async () => {
@@ -95,6 +97,11 @@ export function Rutas(props: { sesion: Sesion; maestros: Maestros }) {
           </small>
         </span>
       </button>
+      {hayMapa(sede) && (
+        <button className="boton secundario bloque" onClick={() => setSugerir(true)}>
+          Sugerir viajes según la demanda de los bloques
+        </button>
+      )}
       {error && <div className="aviso error">{error}</div>}
 
       {rutas && !rutas.length && (
@@ -116,6 +123,20 @@ export function Rutas(props: { sesion: Sesion; maestros: Maestros }) {
               ))}
             </section>
           ),
+      )}
+
+      {sugerir && (
+        <Suspense fallback={null}>
+          <SugerirViajes
+            maestros={props.maestros}
+            sede={sede}
+            alCerrar={() => setSugerir(false)}
+            alGuardar={() => {
+              setSugerir(false);
+              void cargar();
+            }}
+          />
+        </Suspense>
       )}
 
       {nueva && (
@@ -220,7 +241,11 @@ function NuevaRuta(props: {
 }) {
   const voc = vocabulario(props.maestros, props.sede);
   const personas = props.maestros.transportadores.filter((t) => t.sede_id === props.sede);
-  const bloques = props.maestros.puntos.filter((p) => p.sede_id === props.sede && p.tipo === 'bloque');
+  const bloques = props.maestros.puntos
+    .filter((p) => p.sede_id === props.sede && p.tipo === 'bloque')
+    .sort(porNumero);
+  const [buscar, setBuscar] = useState('');
+  const [recorrido, setRecorrido] = useState<{ metros: number; minutos: number } | null>(null);
   const [equipos, setEquipos] = useState<Recurso[]>([]);
   const [persona, setPersona] = useState<number | null>(null);
   const [equipo, setEquipo] = useState<number | null>(null);
@@ -260,6 +285,25 @@ function NuevaRuta(props: {
       return n;
     });
   const nombre = (id: number) => bloques.find((b) => b.id === id)?.nombre ?? `Bloque ${id}`;
+  const codigo = (id: number) => bloques.find((b) => b.id === id)?.codigo ?? '';
+  const visibles = buscar.trim()
+    ? bloques.filter(
+        (b) =>
+          b.nombre.toLowerCase().includes(buscar.trim().toLowerCase()) ||
+          paradas.some((p) => p.bloque_id === b.id),
+      )
+    : bloques;
+
+  async function ordenarPorRecorrido() {
+    const red = await redDe(props.sede);
+    if (!red || paradas.length < 2) return;
+    const orden = mejorOrden(
+      paradas.map((p) => codigo(p.bloque_id)),
+      { capacidad: Infinity, distancia: (a, b) => red.tramo(a, b).metros },
+    );
+    setParadas((ps) => orden.map((c) => ps.find((p) => codigo(p.bloque_id) === c)!));
+    avisar('Bloques ordenados por el recorrido más corto');
+  }
 
   const falta =
     persona === null
@@ -362,8 +406,18 @@ function NuevaRuta(props: {
       </div>
 
       <h3>Bloques, en el orden en que los recoge</h3>
+      {bloques.length > 12 && (
+        <input
+          type="search"
+          inputMode="numeric"
+          aria-label="Buscar bloque"
+          placeholder="Buscar bloque por número"
+          value={buscar}
+          onChange={(e) => setBuscar(e.target.value)}
+        />
+      )}
       <div className="cuadricula">
-        {bloques.map((b) => {
+        {visibles.map((b) => {
           const i = paradas.findIndex((p) => p.bloque_id === b.id);
           return (
             <button
@@ -379,6 +433,37 @@ function NuevaRuta(props: {
           );
         })}
       </div>
+
+      {paradas.length > 0 && hayMapa(props.sede) && (
+        <>
+          <Suspense fallback={<div className="mapa-ruta" style={{ height: 220 }} />}>
+            <MapaRuta
+              sede={props.sede}
+              paradas={[
+                ...paradas.map((p) => ({
+                  codigo: codigo(p.bloque_id),
+                  nombre: nombre(p.bloque_id),
+                  estado: 'pendiente' as const,
+                })),
+                { codigo: 'POS', nombre: 'Poscosecha', estado: 'pendiente' as const },
+              ]}
+              tramoActual={-1}
+              alto={220}
+              alCalcular={setRecorrido}
+            />
+          </Suspense>
+          {paradas.length > 1 && (
+            <button
+              type="button"
+              className="boton secundario bloque"
+              onClick={() => void ordenarPorRecorrido()}
+            >
+              Ordenar por el recorrido más corto
+              {recorrido ? ` (ahora ${(recorrido.metros / 1000).toFixed(1).replace('.', ',')} km)` : ''}
+            </button>
+          )}
+        </>
+      )}
 
       {paradas.length > 0 && (
         <div>
