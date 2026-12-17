@@ -31,7 +31,6 @@ describe('red vial', () => {
       3 * lado + metros(g(0, 0), mapa.puntos.POS!) + metros(g(2, 1), mapa.puntos.B2!),
       0,
     );
-    expect(t.oficial).toBe(false);
   });
 
   it('marca los giros en los cruces', () => {
@@ -40,12 +39,8 @@ describe('red vial', () => {
     expect(giros.map((x) => x.maniobra)).toEqual(['izquierda', 'derecha', 'izquierda']); // la última es la entrada al bloque
   });
 
-  it('usa la ruta oficial para volver a la poscosecha cuando existe', () => {
-    const oficial = [mapa.puntos.B3!, g(3, 0), g(3, 1), g(0, 1), g(0, 0)];
-    const red2 = new Red({ ...mapa, rutas: { B3: oficial } });
-    const t = red2.tramo('B3', 'POS');
-    expect(t.oficial).toBe(true);
-    expect(t.metros).toBeGreaterThan(red2.camino(mapa.puntos.B3!, mapa.puntos.POS!).metros);
+  it('va y vuelve por el mismo camino más corto', () => {
+    expect(red.tramo('B3', 'POS').metros).toBeCloseTo(red.tramo('POS', 'B3').metros, 6);
   });
 
   it('sigue el avance del tractor sobre el tramo', () => {

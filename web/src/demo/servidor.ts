@@ -33,9 +33,7 @@ function bloquesDelMapa(sede: string) {
     .filter((c) => /^B\d+$/.test(c))
     .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
     .map((codigo) => {
-      // Promedio de ida y vuelta: la vuelta puede seguir la ruta oficial, que no siempre es la más corta.
-      const m = (red.tramo('POS', codigo).metros + red.tramo(codigo, 'POS').metros) / 2;
-      return { codigo, metros: Math.round(m) };
+      return { codigo, metros: Math.round(red.tramo('POS', codigo).metros) };
     });
   return bloquesMapa;
 }
@@ -347,7 +345,7 @@ function datosIniciales(conMovimiento = true): Estado {
   [700, 560, 380, 250].forEach((m, i) => distancia(bOL[i]!, p2, m, 55, 10));
   // Caribe: tractor, una poscosecha, cuatro bloques.
   const pFE = punto('FE', 'POS', 'Poscosecha Caribe', 'poscosecha');
-  const bFE = [10, 11, 12, 13].map((n) => punto('FE', `B${n}`, `Bloque ${n}`, 'bloque'));
+  let bFE = [10, 11, 12, 13].map((n) => punto('FE', `B${n}`, `Bloque ${n}`, 'bloque'));
   [900, 1300, 1700, 2100].forEach((m, i) => distancia(bFE[i]!, pFE, m, 200, 20));
   // Manantiales: solo la estructura, sin movimiento.
   punto('MT', 'POS', 'Poscosecha Manantiales', 'poscosecha');
@@ -373,6 +371,14 @@ function datosIniciales(conMovimiento = true): Estado {
         punto('FE', b.codigo, `Bloque ${b.codigo.slice(1)}`, 'bloque');
       distancia(id, pFE, b.metros, 200, 20);
     }
+    // Los bloques ficticios que no están en el mapa quedan inactivos (no los mueve el tractor).
+    const enMapa = new Set(delMapa.map((b) => b.codigo));
+    for (const x of e.puntos)
+      if (x.sede_id === 'FE' && x.tipo === 'bloque' && !enMapa.has(x.codigo)) x.activo = false;
+    bFE = e.puntos
+      .filter((x) => x.sede_id === 'FE' && x.tipo === 'bloque' && x.activo)
+      .slice(0, 4)
+      .map((x) => x.id);
   }
 
   // En el piloto en seco se parte sin movimiento: solo lo que registren las personas.
@@ -1518,7 +1524,9 @@ function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuari
     if (new Set(paradas.map((p) => p.bloque_id)).size !== paradas.length)
       throw new Http(400, 'Un bloque está repetido en la ruta.');
     for (const p of paradas) {
-      if (!e.puntos.some((x) => x.id === p.bloque_id && x.sede_id === sede && x.tipo === 'bloque'))
+      if (
+        !e.puntos.some((x) => x.id === p.bloque_id && x.sede_id === sede && x.tipo === 'bloque' && x.activo)
+      )
         throw new Http(400, 'Un bloque no es de la sede.');
       if (!Number.isInteger(p.baldes_plan) || p.baldes_plan < 0) throw new Http(400, 'Baldes inválidos.');
     }

@@ -97,7 +97,6 @@ export default function MapaRuta(props: {
       hasta: actual.hasta,
       puntos: c.puntos,
       metros: c.metros,
-      oficial: false,
       indicaciones: red.indicaciones(c.puntos),
     };
     return { ...avanceEnTramo(desvio, gps.p), desvio };
@@ -367,7 +366,6 @@ export default function MapaRuta(props: {
       {!props.navegar && tramos.length > 0 && (
         <div className="mapa-nota">
           {textoDistancia(total)} · ~{Math.round(total / METROS_POR_MINUTO)} min de recorrido
-          {tramos.some((t) => t.oficial) ? ' · regreso por la ruta oficial' : ''}
         </div>
       )}
     </div>
