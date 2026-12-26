@@ -26,9 +26,9 @@ interface BaseCompartida {
 
 const hoyLocal = () => new Date(Date.now() - 5 * 3_600_000).toISOString().slice(0, 10);
 
-/** Los cambios de usuarios, cuentas y equipos valen todos los días; el resto se guarda por día. */
+/** Los cambios de usuarios, cuentas, equipos y productos valen todos los días; el resto se guarda por día. */
 const coleccion = (op: OperacionCompartida) =>
-  /^\/api\/(usuarios|cuentas|recursos)/.test(op.ruta)
+  /^\/api\/(usuarios|cuentas|recursos|productos)/.test(op.ruta)
     ? 'maestros_ops'
     : `dias/${new Date(op.ts - 5 * 3_600_000).toISOString().slice(0, 10)}/ops`;
 

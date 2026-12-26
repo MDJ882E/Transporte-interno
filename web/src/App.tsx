@@ -12,10 +12,12 @@ import { Tablero } from './pantallas/Tablero';
 import { ImportarLecturas } from './pantallas/ImportarLecturas';
 import { Administracion } from './pantallas/Administracion';
 import { Correcciones } from './pantallas/Correcciones';
-import { Rutas } from './pantallas/Rutas';
-import { RUTAS_DISPONIBLES } from './lib/rutas';
+import { Corte } from './pantallas/trailers/Corte';
+import { Trailers } from './pantallas/trailers/Trailers';
+import { TRAILERS_DISPONIBLES } from './lib/trailers';
 
-type Vista = 'despacho' | 'turno' | 'tablero' | 'rutas' | 'lecturas' | 'correcciones' | 'administracion';
+type Vista =
+  'despacho' | 'turno' | 'tablero' | 'trailers' | 'corte' | 'lecturas' | 'correcciones' | 'administracion';
 
 const VISTAS: Record<Rol, Vista[]> = {
   transportador: ['turno'],
@@ -28,7 +30,8 @@ const VISTAS: Record<Rol, Vista[]> = {
 
 /** Nombre corto para la barra inferior (cabe en un celular de 360 px). */
 const NOMBRE_CORTO: Record<Vista, string> = {
-  rutas: 'Rutas',
+  trailers: 'Trailers',
+  corte: 'Corte',
   despacho: 'Despacho',
   turno: 'Mi turno',
   tablero: 'Tablero',
@@ -38,7 +41,8 @@ const NOMBRE_CORTO: Record<Vista, string> = {
 };
 
 const NOMBRE_VISTA: Record<Vista, string> = {
-  rutas: 'Rutas de los tractores',
+  trailers: 'Trailers y flor en campo',
+  corte: 'Corte de hoy',
   despacho: 'Despacho',
   turno: 'Mi turno',
   tablero: 'Tablero',
@@ -47,14 +51,19 @@ const NOMBRE_VISTA: Record<Vista, string> = {
   administracion: 'Usuarios y equipos',
 };
 
-/** Vistas del usuario. Las rutas aparecen al jefe de una sede con tractores (y al administrador). */
+/**
+ * Vistas del usuario. En una sede con tractores (piloto en seco) el jefe ve los trailers y el líder de
+ * corte reporta su corte en lugar del despacho por llamados del cable vía.
+ */
 function vistasDe(s: Sesion, m: Maestros | null): Vista[] {
   const base = VISTAS[s.usuario.rol];
   const medio = m?.sedes.find((x) => x.id === s.usuario.sede_id)?.medio;
-  const conRutas =
-    RUTAS_DISPONIBLES &&
-    (s.usuario.rol === 'admin' || (s.usuario.rol === 'jefe_sede' && medio === 'tractor'));
-  return conRutas ? [base[0]!, 'rutas', ...base.slice(1)] : base;
+  if (!TRAILERS_DISPONIBLES) return base;
+  if (s.usuario.rol === 'lider_corte' && medio === 'tractor')
+    return ['corte', ...base.filter((v) => v !== 'despacho')];
+  if (s.usuario.rol === 'admin' || (s.usuario.rol === 'jefe_sede' && medio === 'tractor'))
+    return [base[0]!, 'trailers', ...base.slice(1)];
+  return base;
 }
 
 export function App() {
@@ -173,7 +182,8 @@ export function App() {
       </div>
       {maestros && vista === 'despacho' && <Despacho sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'turno' && <Transportador sesion={sesion} maestros={maestros} />}
-      {maestros && vista === 'rutas' && <Rutas sesion={sesion} maestros={maestros} />}
+      {maestros && vista === 'trailers' && <Trailers sesion={sesion} maestros={maestros} />}
+      {maestros && vista === 'corte' && <Corte sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'tablero' && <Tablero sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'lecturas' && <ImportarLecturas sesion={sesion} maestros={maestros} />}
       {maestros && vista === 'correcciones' && <Correcciones sesion={sesion} maestros={maestros} />}

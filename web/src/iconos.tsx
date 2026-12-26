@@ -42,6 +42,22 @@ const trazos: Record<string, ReactNode> = {
       <path d="M17 11h4M19 9v4" />
     </>
   ),
+  trailers: (
+    <>
+      <rect x="2.5" y="8" width="8" height="7" rx="1" />
+      <rect x="13.5" y="8" width="8" height="7" rx="1" />
+      <path d="M10.5 12h3" />
+      <circle cx="6.5" cy="17.5" r="1.5" />
+      <circle cx="17.5" cy="17.5" r="1.5" />
+    </>
+  ),
+  corte: (
+    <>
+      <path d="M12 21v-9" />
+      <path d="M12 12c0-4 3-7 7-7 0 4-3 7-7 7z" />
+      <path d="M12 15c0-3-2.5-5.5-6-5.5 0 3 2.5 5.5 6 5.5z" />
+    </>
+  ),
   rutas: (
     <>
       <circle cx="6" cy="18" r="2.5" />
