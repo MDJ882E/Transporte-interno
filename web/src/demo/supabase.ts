@@ -69,6 +69,12 @@ export async function conectarSupabase(
     .subscribe();
 
   const iniciales = await leerOperaciones(db, colecciones);
+  // Respaldo por si el tiempo real se cae (red del campo, permisos): relee todo cada 15 s.
+  setInterval(() => {
+    leerOperaciones(db, colecciones).then(alRecibir, () => {
+      /* sin señal: se intenta en la siguiente vuelta */
+    });
+  }, 15_000);
   return {
     iniciales,
     escribir: async (op) => {
