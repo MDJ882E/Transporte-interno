@@ -1199,7 +1199,8 @@ function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuari
 
   if (metodo === 'POST' && ruta === '/api/sesion') {
     const x = e.usuarios.find((z) => z.documento === String(b.documento ?? '').trim() && z.activo);
-    if (!x || x.pin !== b.pin) throw new Http(401, 'Documento o PIN incorrecto.');
+    // Los PIN se guardan como huella (ver huellaPin); los usuarios iniciales de la demo traen el PIN tal cual.
+    if (!x || (x.pin !== b.pin && x.pin !== b.pin_huella)) throw new Http(401, 'Documento o PIN incorrecto.');
     const usuario = { id: x.id, nombre: x.nombre, rol: x.rol, sede_id: x.sede_id };
     return { cuerpo: { token: `demo.${x.id}`, usuario } };
   }
@@ -1457,7 +1458,7 @@ function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuari
       documento.length < 3 ||
       String(b.nombre ?? '').trim().length < 3 ||
       !ROLES.includes(rol) ||
-      !/^\d{4,6}$/.test(String(b.pin))
+      !PIN_VALIDO.test(String(b.pin))
     )
       throw new Http(400, 'Datos inválidos');
     if (
@@ -1486,7 +1487,10 @@ function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuari
     const x = e.usuarios.find((z) => z.id === Number(m![1]) && (!yo.sede_id || z.sede_id === yo.sede_id));
     if (!x) throw new Http(404, 'Usuario no encontrado.');
     if (typeof b.activo === 'boolean') x.activo = b.activo;
-    if (typeof b.pin === 'string') x.pin = b.pin;
+    if (typeof b.pin === 'string') {
+      if (!PIN_VALIDO.test(b.pin)) throw new Http(400, 'El PIN debe tener de 4 a 6 dígitos.');
+      x.pin = b.pin;
+    }
     if (typeof b.codigo_barras === 'string') x.codigo_barras = b.codigo_barras.trim();
     return { cuerpo: { ok: true } };
   }
@@ -2012,6 +2016,19 @@ function vistaTrailers(e: Estado, sede: string) {
 }
 
 /** Atiende una petición a /api/* como lo haría el servidor. */
+/** PIN de 4 a 6 dígitos, o su huella si ya pasó por huellaPin. */
+const PIN_VALIDO = /^(\d{4,6}|h:[0-9a-f]{64})$/;
+
+/**
+ * Huella SHA-256 del PIN. La base compartida guarda cada operación tal como llegó, y cualquiera con el
+ * enlace del piloto puede leerla: así ningún PIN nuevo queda escrito allí.
+ */
+export async function huellaPin(pin: string): Promise<string> {
+  const datos = new TextEncoder().encode(`transporte-interno:${pin}`);
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', datos));
+  return 'h:' + [...h].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 export async function responder(entrada: string, init: RequestInit = {}): Promise<Response> {
   await new Promise((r) => setTimeout(r, 120)); // latencia aproximada de la red
   const e = cargar();
@@ -2026,6 +2043,16 @@ export async function responder(entrada: string, init: RequestInit = {}): Promis
       cuerpo = JSON.parse(init.body);
     } catch {
       return json(400, { error: 'Cuerpo inválido' });
+    }
+  }
+  // El PIN nunca sale del teléfono: al ingresar se compara su huella, y al crear o cambiar un usuario
+  // se guarda la huella en lugar del PIN.
+  const c = cuerpo as Record<string, unknown> | undefined;
+  if (c && typeof c.pin === 'string' && /^\d{4,6}$/.test(c.pin)) {
+    if (url.pathname === '/api/sesion') c.pin_huella = await huellaPin(c.pin);
+    else if (url.pathname.startsWith('/api/usuarios')) {
+      c.pin = await huellaPin(c.pin);
+      init = { ...init, body: JSON.stringify(c) };
     }
   }
   const cambia = metodo !== 'GET' && url.pathname !== '/api/sesion';
