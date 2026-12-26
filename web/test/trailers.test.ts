@@ -149,8 +149,8 @@ describe('trailers', () => {
     const v = sugerirViaje(e, { ahora: AHORA, distancia })!;
     expect(v.paradas.map((p) => p.bloque_id).sort()).toEqual([20, 21]);
     expect(v.paradas.reduce((a, p) => a + p.recoger, 0)).toBe(2);
-    // 3.200 m a 200 m/min = 16 min, más una sola maniobra de 5 min para todo el viaje.
-    expect(v.minutos).toBe(21);
+    // 3.200 m a 200 m/min = 16 min, más 5 min de maniobra en campo para todo el viaje y 5 en poscosecha.
+    expect(v.minutos).toBe(26);
   });
 
   it('reparte los vacíos del inicio sin pasar de los disponibles', () => {

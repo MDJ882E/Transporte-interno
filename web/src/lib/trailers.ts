@@ -132,15 +132,22 @@ export interface Tiempos {
   /** Metros por minuto del tractor en promedio (12 km/h = 200 m/min, supuesto hasta medir). */
   metrosPorMinuto: number;
   /**
-   * Minutos de enganche y desenganche de todo el viaje, sumadas todas las paradas (la operación da 5 min
-   * como máximo para los 8 trailers, aunque visite dos o tres bloques).
+   * Minutos de enganche y desenganche en campo para todo el viaje, sumadas todas las paradas (la operación
+   * da 5 min como máximo para los 8 trailers, aunque visite dos o tres bloques).
    */
   maniobraMin: number;
+  /** Minutos de enganche y desenganche en poscosecha en cada viaje (5 min según la operación). */
+  maniobraPoscosechaMin: number;
   /** Horizonte en minutos para el que se dejan vacíos en un bloque. */
   horizonteMin: number;
 }
 
-export const TIEMPOS_POR_DEFECTO: Tiempos = { metrosPorMinuto: 200, maniobraMin: 5, horizonteMin: 60 };
+export const TIEMPOS_POR_DEFECTO: Tiempos = {
+  metrosPorMinuto: 200,
+  maniobraMin: 5,
+  maniobraPoscosechaMin: 5,
+  horizonteMin: 60,
+};
 
 export interface ParadaSugerida {
   bloque_id: number;
@@ -194,7 +201,8 @@ export function sugerirViaje(
 
   // Urgencia: minutos de flor esperando al llegar, más la penalización si se acaban los vacíos antes.
   const urgencia = (r: ResumenBloque) => {
-    const llegada = ida(r.bloque_id) + tp.maniobraMin;
+    // Antes de salir engancha los vacíos en poscosecha; la maniobra en campo va al llegar.
+    const llegada = tp.maniobraPoscosechaMin + ida(r.bloque_id) + tp.maniobraMin;
     const nuevos = Math.min(r.vacios, (r.ritmo * llegada) / 60);
     const espera = r.espera_min + r.llenos * llegada + (nuevos * llegada) / 2;
     const sinVacios = r.ritmo > 0 && r.autonomia < llegada + tp.horizonteMin / 2;
@@ -255,7 +263,9 @@ export function sugerirViaje(
     paradas.slice(1).reduce((m, p, i) => m + opciones.distancia(paradas[i]!.bloque_id, p.bloque_id), 0) +
     opciones.distancia(paradas[paradas.length - 1]!.bloque_id, pos);
   const minutosViaje = Math.round(
-    recorrido / tp.metrosPorMinuto + (paradas.some((p) => p.dejar || p.recoger) ? tp.maniobraMin : 0),
+    recorrido / tp.metrosPorMinuto +
+      (paradas.some((p) => p.dejar || p.recoger) ? tp.maniobraMin : 0) +
+      tp.maniobraPoscosechaMin,
   );
   const r0 = primero.r;
   const motivo =
