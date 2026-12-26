@@ -131,7 +131,7 @@ export function resumenBloques(est: EstadoTrailers, ahora = Date.now()): Resumen
 export interface Tiempos {
   /** Metros por minuto del tractor en promedio (12 km/h = 200 m/min, supuesto hasta medir). */
   metrosPorMinuto: number;
-  /** Minutos para enganchar o desenganchar en cada parada (5 min según la operación; por confirmar si es por trailer). */
+  /** Minutos de la maniobra completa de enganche o desenganche en cada parada (la operación da 5 min como máximo). */
   maniobraMin: number;
   /** Horizonte en minutos para el que se dejan vacíos en un bloque. */
   horizonteMin: number;

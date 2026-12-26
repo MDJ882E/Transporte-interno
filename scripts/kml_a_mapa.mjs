@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Convierte el KML de la red vial de una sede (vías y centroides) en el JSON compacto que usa el mapa
-// de la app: node scripts/kml_a_mapa.mjs <archivo.kml> <SEDE> [--excluir=B1-B15,B20]
-// --excluir quita bloques que no mueve el tractor (en Caribe, B1 a B15 son de esquejes y usan otro
-// transporte). Las rutas a poscosecha del KML no se usan: la app calcula siempre el camino más corto.
+// de la app: node scripts/kml_a_mapa.mjs <archivo.kml> <SEDE> [--excluir=B2-B15,B20]
+// --excluir quita bloques que no mueve el tractor (en Caribe, B2 a B15 son de esquejes y usan otro
+// transporte; el B1 ya produce flor). Las rutas a poscosecha del KML no se usan: la app calcula siempre el camino más corto.
 // La salida queda en web/mapas/<SEDE>.json, que está en .gitignore: la cartografía de la finca
 // es información de la empresa y este repositorio es público.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
