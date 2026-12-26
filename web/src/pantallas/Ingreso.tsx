@@ -69,6 +69,7 @@ export function Ingreso(props: { alIngresar: (s: Sesion) => void }) {
             {enviando ? 'Ingresando…' : 'Ingresar'}
           </button>
         </form>
+        {/* En el piloto (Lovable) no se muestran los usuarios de prueba: cada quien entra con su PIN. */}
         {import.meta.env.MODE === 'demo' && (
           <UsuariosDemo alElegir={(d) => (setDocumento(d), setPin('1234'))} />
         )}

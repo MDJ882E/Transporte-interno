@@ -2,7 +2,9 @@
 // recoge los llenos. Aquí están los tipos que entrega la API y la lógica pura de sugerencia: cuánta flor
 // espera en cada bloque, qué viaje conviene hacer ahora y cómo repartir los vacíos al empezar el día.
 // Por ahora solo existe en la demo (piloto en seco de Caribe).
-export const TRAILERS_DISPONIBLES = import.meta.env.MODE === 'demo';
+import { SIMULADO } from './modo';
+
+export const TRAILERS_DISPONIBLES = SIMULADO;
 
 export interface Producto {
   codigo: string;

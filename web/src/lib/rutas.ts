@@ -1,7 +1,9 @@
 // Rutas asignadas por el jefe de sede a un tractorista: bloques en orden con los baldes esperados.
 // Por ahora solo existen en la demo (piloto en seco de Caribe); la API real las tendrá con el
 // planificador de transporte (ver plans/ en la rama de planificación).
-export const RUTAS_DISPONIBLES = import.meta.env.MODE === 'demo';
+import { SIMULADO } from './modo';
+
+export const RUTAS_DISPONIBLES = SIMULADO;
 
 export interface ParadaRuta {
   bloque_id: number;

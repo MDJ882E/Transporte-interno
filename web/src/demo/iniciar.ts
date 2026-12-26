@@ -7,6 +7,7 @@ import {
   usarCompartido,
   type OperacionCompartida,
 } from './servidor';
+import { conectarSupabase, conexionSupabase } from './supabase';
 
 /** Lo mínimo que se usa de la base compartida del visor de Claude (capacidad `db`). */
 interface Consulta {
@@ -87,6 +88,29 @@ async function conectarCompartida(estado: (texto: string) => void): Promise<bool
   return true;
 }
 
+/** Piloto publicado con Lovable: usa Supabase si la compilación trae su URL y clave. */
+async function conectarPiloto(estado: (texto: string) => void): Promise<boolean> {
+  const conexion = conexionSupabase();
+  if (!conexion) return false;
+  estado('Conectando con la base del piloto…');
+  try {
+    const { iniciales, escribir } = await conectarSupabase(
+      conexion,
+      ['maestros_ops', `dias/${hoyLocal()}/ops`],
+      coleccion,
+      (ops) => {
+        if (recibirOperaciones(ops)) window.dispatchEvent(new Event('demo:datos'));
+      },
+    );
+    usarCompartido(escribir);
+    recibirOperaciones(iniciales);
+    return true;
+  } catch (e) {
+    estado(`No se pudo conectar con la base del piloto: ${e instanceof Error ? e.message : String(e)}`);
+    throw e;
+  }
+}
+
 export async function iniciarDemo() {
   // Algunos visores bloquean IndexedDB: en ese caso se usa una versión en memoria.
   try {
@@ -113,10 +137,12 @@ export async function iniciarDemo() {
   };
 
   const raiz = document.getElementById('raiz')!;
-  const compartida = await conectarCompartida((texto) => {
+  const estado = (texto: string) => {
     raiz.innerHTML = '<p class="cargando"></p>';
     raiz.querySelector('p')!.textContent = texto;
-  });
+  };
+  const piloto = await conectarPiloto(estado);
+  const compartida = piloto || (await conectarCompartida(estado));
   raiz.innerHTML = '';
 
   const aviso = document.createElement('div');
