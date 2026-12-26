@@ -57,7 +57,16 @@ export async function conectarSupabase(
   alRecibir: (ops: OperacionCompartida[]) => void,
 ): Promise<{ iniciales: OperacionCompartida[]; escribir: (op: OperacionCompartida) => Promise<void> }> {
   const { createClient } = await import('@supabase/supabase-js');
-  const db = createClient(conexion.url, conexion.clave, { auth: { persistSession: false } });
+  const db = createClient(conexion.url, conexion.clave, {
+    auth: { persistSession: true, storageKey: 'transporte-piloto-sesion' },
+  });
+  // La base solo deja leer a sesiones autenticadas: cada equipo abre una sesión anónima de Supabase
+  // (se guarda en el equipo y se reutiliza). El rol de la persona sigue siendo el de su documento y PIN.
+  const { data: sesion } = await db.auth.getSession();
+  if (!sesion.session) {
+    const { error } = await db.auth.signInAnonymously();
+    if (error) throw new Error(`no se pudo abrir la sesión anónima (${error.message})`);
+  }
 
   // Primero la suscripción, luego la lectura: así no se pierde nada de lo que llegue entre las dos.
   const quiero = new Set(colecciones);
