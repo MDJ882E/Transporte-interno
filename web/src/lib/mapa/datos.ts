@@ -9,7 +9,9 @@ import { Red, type MapaSede } from './red';
  */
 export const METROS_POR_MINUTO = 200;
 
-const archivos = import.meta.glob<MapaSede>('../../../mapas/*.json', { import: 'default' });
+const archivos = import.meta.glob<MapaSede>(['../../../mapas/*.json', '!../../../mapas/*.parametros.json'], {
+  import: 'default',
+});
 const redes = new Map<string, Promise<Red | null>>();
 
 export const hayMapa = (sede: string) => Object.keys(archivos).some((k) => k.endsWith(`/${sede}.json`));

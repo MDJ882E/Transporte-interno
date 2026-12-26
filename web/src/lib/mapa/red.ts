@@ -10,8 +10,6 @@ export interface MapaSede {
   vias: LonLat[][];
   /** Centroides por código de punto: POS para la poscosecha, B12 para el Bloque 12… */
   puntos: Record<string, LonLat>;
-  /** Rutas oficiales de cada bloque a la poscosecha, cuando la empresa ya las definió. */
-  rutas?: Record<string, LonLat[]>;
 }
 
 export type Maniobra = 'salida' | 'izquierda' | 'derecha' | 'leve_izquierda' | 'leve_derecha' | 'llegada';
@@ -28,8 +26,6 @@ export interface Tramo {
   hasta: string;
   puntos: LonLat[];
   metros: number;
-  /** true si es la ruta oficial del KML; false si la calculó la app sobre la red vial. */
-  oficial: boolean;
   indicaciones: Indicacion[];
 }
 
@@ -188,11 +184,7 @@ export class Red {
     return { puntos: [desde, o.punto, ...nodos, d.punto, hasta], metros: o.acceso + viaRed + d.acceso };
   }
 
-  /**
-   * Tramo entre dos puntos del mapa por código (B12, POS). Para volver de un bloque a la poscosecha se
-   * usa la ruta oficial del KML si existe, porque la empresa ya la definió (puede evitar vías que la red
-   * no marca como restringidas); los demás tramos los calcula la app sobre la red vial.
-   */
+  /** Tramo más corto por la red vial entre dos puntos del mapa por código (B12, POS), en ambos sentidos. */
   tramo(desde: string, hasta: string): Tramo {
     const clave = `${desde}>${hasta}`;
     const guardado = this.cache.get(clave);
@@ -200,24 +192,14 @@ export class Red {
     const a = this.mapa.puntos[desde];
     const b = this.mapa.puntos[hasta];
     if (!a || !b) throw new Error(`El mapa no tiene el punto ${!a ? desde : hasta}.`);
-    const oficial = hasta === 'POS' ? this.mapa.rutas?.[desde] : undefined;
-    let puntos: LonLat[];
-    let m: number;
-    if (oficial && oficial.length > 1) {
-      puntos = [...oficial];
-      // La ruta oficial puede terminar en la entrada de la poscosecha y no en su centroide.
-      if (metros(puntos[puntos.length - 1]!, b) > 1) puntos.push(b);
-      m = largo(puntos);
-    } else {
-      ({ puntos, metros: m } = this.camino(a, b));
-    }
-    puntos = limpiar(puntos);
+    const c = this.camino(a, b);
+    const puntos = limpiar(c.puntos);
+    const m = c.metros;
     const t: Tramo = {
       desde,
       hasta,
       puntos,
       metros: m,
-      oficial: !!oficial,
       indicaciones: this.indicaciones(puntos),
     };
     this.cache.set(clave, t);

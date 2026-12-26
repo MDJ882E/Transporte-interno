@@ -15,8 +15,8 @@ import { ahoraIso, nuevoId, registrar } from '../lib/registro';
 import { Hoja, Opciones, haceMin, hora, useReloj, avisar } from '../ui';
 import { vibrar, vocabulario } from '../lib/vocabulario';
 import { ReportarFalla } from './ReportarFalla';
-import { MisRutas } from './MisRutas';
-import { RUTAS_DISPONIBLES } from '../lib/rutas';
+import { ViajeTractor } from './trailers/ViajeTractor';
+import { TRAILERS_DISPONIBLES } from '../lib/trailers';
 
 interface Llamado {
   id: string;
@@ -63,7 +63,7 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
   const nombre = (id: number) => props.maestros.puntos.find((p) => p.id === id)?.nombre ?? '';
 
   const voc = vocabulario(props.maestros, sede);
-  const conRutas = RUTAS_DISPONIBLES && voc.medio === 'tractor';
+  const conTrailers = TRAILERS_DISPONIBLES && voc.medio === 'tractor';
 
   async function cambiar(nuevo: EstadoTransportador, ...ops: OperacionEntrada[]) {
     setEstado(nuevo);
@@ -113,7 +113,7 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
     return (
       <main className="contenedor pila">
         <h1>Hola, {props.sesion.usuario.nombre.split(' ')[0]}</h1>
-        {conRutas && <MisRutas sesion={props.sesion} />}
+        {conTrailers && <ViajeTractor sesion={props.sesion} maestros={props.maestros} />}
         <p className="suave">
           Inicie el turno al empezar la jornada. Así sus viajes y esperas quedan registrados a su nombre.
         </p>
@@ -144,7 +144,7 @@ export function Transportador(props: { sesion: Sesion; maestros: Maestros }) {
 
   return (
     <main className="contenedor pila">
-      {conRutas && <MisRutas sesion={props.sesion} />}
+      {conTrailers && <ViajeTractor sesion={props.sesion} maestros={props.maestros} />}
       {estado.espera && (
         <div className="tarjeta espera pila">
           <strong>

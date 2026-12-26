@@ -1,13 +1,22 @@
 #!/usr/bin/env node
-// Convierte el KML de la red vial de una sede (vías, rutas a poscosecha y centroides) en el JSON
-// compacto que usa el mapa de la app: node scripts/kml_a_mapa.mjs <archivo.kml> <SEDE>
+// Convierte el KML de la red vial de una sede (vías y centroides) en el JSON compacto que usa el mapa
+// de la app: node scripts/kml_a_mapa.mjs <archivo.kml> <SEDE> [--excluir=B1-B15,B20]
+// --excluir quita bloques que no mueve el tractor (en Caribe, B1 a B15 son de esquejes y usan otro
+// transporte). Las rutas a poscosecha del KML no se usan: la app calcula siempre el camino más corto.
 // La salida queda en web/mapas/<SEDE>.json, que está en .gitignore: la cartografía de la finca
 // es información de la empresa y este repositorio es público.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const [archivo, sede] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const [archivo, sede] = args.filter((a) => !a.startsWith('--'));
+const excluir = new Set();
+for (const parte of (args.find((a) => a.startsWith('--excluir='))?.slice(10) ?? '').split(',')) {
+  const r = parte.trim().match(/^B(\d+)(?:-B?(\d+))?$/i);
+  if (!r) continue;
+  for (let n = Number(r[1]); n <= Number(r[2] ?? r[1]); n++) excluir.add(`B${n}`);
+}
 if (!archivo || !sede) {
   console.error('Uso: node scripts/kml_a_mapa.mjs <archivo.kml> <SEDE>');
   process.exit(1);
@@ -48,9 +57,10 @@ const vias = buscar(/red vial|vías|vias/i)
   .map((p) => p.coords)
   .filter((c) => c.length > 1);
 const puntos = {};
-for (const p of buscar(/centroide/i)) if (p.coords[0]) puntos[codigo(p.nombre)] = p.coords[0];
-const rutas = {};
-for (const p of buscar(/rutas?/i)) if (p.coords.length > 1) rutas[codigo(p.nombre)] = p.coords;
+for (const p of buscar(/centroide/i)) {
+  const c = codigo(p.nombre);
+  if (p.coords[0] && !excluir.has(c)) puntos[c] = p.coords[0];
+}
 
 if (!vias.length || !puntos.POS) {
   console.error('No encontré la red vial o el punto de la poscosecha en el KML.');
@@ -58,7 +68,7 @@ if (!vias.length || !puntos.POS) {
 }
 const salida = join(dirname(fileURLToPath(import.meta.url)), '..', 'web', 'mapas', `${sede}.json`);
 mkdirSync(dirname(salida), { recursive: true });
-writeFileSync(salida, JSON.stringify({ sede, vias, puntos, rutas }));
+writeFileSync(salida, JSON.stringify({ sede, vias, puntos }));
 console.log(
-  `${salida}: ${vias.length} vías, ${Object.keys(puntos).length} puntos, ${Object.keys(rutas).length} rutas oficiales.`,
+  `${salida}: ${vias.length} vías, ${Object.keys(puntos).length} puntos (${excluir.size} bloques excluidos).`,
 );

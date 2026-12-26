@@ -19,10 +19,30 @@ import {
 import { calcularIndicadores, type ViajeEntrada } from '../../../api/src/indicadores';
 import { emparejar, VENTANA_EMPAREJAR_MIN } from '../../../api/src/emparejar';
 import { Red, type MapaSede } from '../lib/mapa/red';
+import type { Producto } from '../lib/trailers';
 
 // Mapa de Caribe (web/mapas/FE.json, fuera del repositorio). Si está, la demo usa todos sus bloques y
 // las distancias reales por la red vial; si no, quedan los cuatro bloques ficticios.
-const MAPAS = import.meta.glob<MapaSede>('../../mapas/*.json', { eager: true, import: 'default' });
+const MAPAS = import.meta.glob<MapaSede>(['../../mapas/*.json', '!../../mapas/*.parametros.json'], {
+  eager: true,
+  import: 'default',
+});
+// Parámetros reales de la sede (productos y número de trailers), también fuera del repositorio. Sin el
+// archivo se usan valores ficticios.
+const PARAMETROS = import.meta.glob<{
+  productos?: Producto[];
+  trailers?: number;
+  capacidad_tractor?: number;
+  costo_trailer_cop?: number;
+}>('../../mapas/*.parametros.json', { eager: true, import: 'default' });
+const parametrosDe = (sede: string) =>
+  Object.entries(PARAMETROS).find(([k]) => k.endsWith(`/${sede}.parametros.json`))?.[1] ?? {};
+const PRODUCTOS_FICTICIOS: Producto[] = [
+  // Valores redondos inventados para la demo; los reales se configuran por sede.
+  { codigo: 'P1', nombre: 'Producto uno', rendimiento: 500, tallos_trailer: 1500 },
+  { codigo: 'P2', nombre: 'Producto dos', rendimiento: 500, tallos_trailer: 2000 },
+  { codigo: 'P3', nombre: 'Producto tres', rendimiento: 300, tallos_trailer: 2000 },
+];
 let bloquesMapa: { codigo: string; metros: number }[] | null | undefined;
 function bloquesDelMapa(sede: string) {
   if (bloquesMapa !== undefined) return bloquesMapa;
@@ -33,9 +53,7 @@ function bloquesDelMapa(sede: string) {
     .filter((c) => /^B\d+$/.test(c))
     .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
     .map((codigo) => {
-      // Promedio de ida y vuelta: la vuelta puede seguir la ruta oficial, que no siempre es la más corta.
-      const m = (red.tramo('POS', codigo).metros + red.tramo(codigo, 'POS').metros) / 2;
-      return { codigo, metros: Math.round(m) };
+      return { codigo, metros: Math.round(red.tramo('POS', codigo).metros) };
     });
   return bloquesMapa;
 }
@@ -49,7 +67,7 @@ const normalizarCodigo = (c: string) =>
 
 const OFFSET = '-05:00';
 const OFFSET_MS = -5 * 3_600_000;
-const CLAVE = 'transporte-demo-v1';
+const CLAVE = 'transporte-demo-v2';
 
 type Medio = 'cable_via' | 'tractor';
 interface Sede {
@@ -180,8 +198,51 @@ interface Ruta {
   creado_por: number;
   creado_en: string;
 }
+interface TrailerE {
+  id: number;
+  sede_id: string;
+  codigo: string;
+  carga: 'vacio' | 'lleno';
+  punto_id: number | null;
+  transportador_id: number | null;
+  /** Bloque donde se llenó, para medir de dónde viene la flor. */
+  origen_id: number | null;
+  producto: string | null;
+  lleno_en: string | null;
+  recogido_en: string | null;
+}
+interface FrenteE {
+  id: string;
+  sede_id: string;
+  lider_id: number;
+  bloque_id: number;
+  producto: string;
+  cortadores: number;
+  desde: string;
+  hasta: string | null;
+}
+interface EntregaE {
+  id: string;
+  sede_id: string;
+  transportador_id: number;
+  en: string;
+  trailers: { codigo: string; bloque_id: number | null; producto: string | null; lleno_en: string | null }[];
+}
+interface PlanE {
+  sede_id: string;
+  transportador_id: number;
+  cargar: number;
+  paradas: { bloque_id: number; dejar: number; recoger: number }[];
+  creado_en: string;
+  creado_por: number;
+}
 interface Estado {
   sedes: Sede[];
+  productos: (Producto & { sede_id: string })[];
+  trailers: TrailerE[];
+  frentes: FrenteE[];
+  entregas: EntregaE[];
+  planes: PlanE[];
   usuarios: Usuario[];
   puntos: Punto[];
   distancias: { origen_id: number; destino_id: number; metros: number; ciclo_estandar_min: number }[];
@@ -296,6 +357,11 @@ function datosIniciales(conMovimiento = true): Estado {
     lecturas: [],
     cambios: [],
     rutas: [],
+    productos: [],
+    trailers: [],
+    frentes: [],
+    entregas: [],
+    planes: [],
     ops: [],
     sec: 1,
   };
@@ -328,6 +394,7 @@ function datosIniciales(conMovimiento = true): Estado {
   usuario('122', 'Recibidor Caribe demo', 'recibidor', 'FE');
   usuario('123', 'Tractorista uno', 'transportador', 'FE', 'T123');
   usuario('124', 'Tractorista dos', 'transportador', 'FE', 'T124');
+  usuario('125', 'Tractorista tres', 'transportador', 'FE', 'T125');
 
   let pid = 1;
   const punto = (sede: string, codigo: string, nombre: string, tipo: Punto['tipo']) => {
@@ -347,7 +414,7 @@ function datosIniciales(conMovimiento = true): Estado {
   [700, 560, 380, 250].forEach((m, i) => distancia(bOL[i]!, p2, m, 55, 10));
   // Caribe: tractor, una poscosecha, cuatro bloques.
   const pFE = punto('FE', 'POS', 'Poscosecha Caribe', 'poscosecha');
-  const bFE = [10, 11, 12, 13].map((n) => punto('FE', `B${n}`, `Bloque ${n}`, 'bloque'));
+  let bFE = [10, 11, 12, 13].map((n) => punto('FE', `B${n}`, `Bloque ${n}`, 'bloque'));
   [900, 1300, 1700, 2100].forEach((m, i) => distancia(bFE[i]!, pFE, m, 200, 20));
   // Manantiales: solo la estructura, sin movimiento.
   punto('MT', 'POS', 'Poscosecha Manantiales', 'poscosecha');
@@ -357,8 +424,8 @@ function datosIniciales(conMovimiento = true): Estado {
   const recurso = (sede: string, codigo: string, tipo: string, capacidad: number | null) =>
     e.recursos.push({ id: rid++, sede_id: sede, codigo, tipo, capacidad, activo: true });
   ['G01', 'G02', 'G03'].forEach((c) => recurso('OL', c, 'garrucha', 1));
-  recurso('FE', 'TR1', 'tractor', 80);
-  recurso('FE', 'TR2', 'tractor', 80);
+  recurso('FE', 'TR1', 'tractor', 96);
+  recurso('FE', 'TR2', 'tractor', 96);
   recurso('FE', 'RM1', 'remolque', 80);
   recurso('FE', 'RM2', 'remolque', 80);
 
@@ -373,7 +440,34 @@ function datosIniciales(conMovimiento = true): Estado {
         punto('FE', b.codigo, `Bloque ${b.codigo.slice(1)}`, 'bloque');
       distancia(id, pFE, b.metros, 200, 20);
     }
+    // Los bloques ficticios que no están en el mapa quedan inactivos (no los mueve el tractor).
+    const enMapa = new Set(delMapa.map((b) => b.codigo));
+    for (const x of e.puntos)
+      if (x.sede_id === 'FE' && x.tipo === 'bloque' && !enMapa.has(x.codigo)) x.activo = false;
+    bFE = e.puntos
+      .filter((x) => x.sede_id === 'FE' && x.tipo === 'bloque' && x.activo)
+      .slice(0, 4)
+      .map((x) => x.id);
   }
+
+  recurso('FE', 'TR3', 'tractor', 96);
+
+  // Trailers de Caribe: todos vacíos en la poscosecha al empezar el día; productos configurables.
+  const param = parametrosDe('FE');
+  for (const p of param.productos ?? PRODUCTOS_FICTICIOS) e.productos.push({ ...p, sede_id: 'FE' });
+  for (let i = 1; i <= (param.trailers ?? 40); i++)
+    e.trailers.push({
+      id: i,
+      sede_id: 'FE',
+      codigo: `T${String(i).padStart(2, '0')}`,
+      carga: 'vacio',
+      punto_id: pFE,
+      transportador_id: null,
+      origen_id: null,
+      producto: null,
+      lleno_en: null,
+      recogido_en: null,
+    });
 
   // En el piloto en seco se parte sin movimiento: solo lo que registren las personas.
   if (!conMovimiento) return e;
@@ -1518,7 +1612,9 @@ function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuari
     if (new Set(paradas.map((p) => p.bloque_id)).size !== paradas.length)
       throw new Http(400, 'Un bloque está repetido en la ruta.');
     for (const p of paradas) {
-      if (!e.puntos.some((x) => x.id === p.bloque_id && x.sede_id === sede && x.tipo === 'bloque'))
+      if (
+        !e.puntos.some((x) => x.id === p.bloque_id && x.sede_id === sede && x.tipo === 'bloque' && x.activo)
+      )
         throw new Http(400, 'Un bloque no es de la sede.');
       if (!Number.isInteger(p.baldes_plan) || p.baldes_plan < 0) throw new Http(400, 'Baldes inválidos.');
     }
@@ -1658,7 +1754,261 @@ function atender(e: Estado, metodo: string, url: URL, cuerpo: unknown, u: Usuari
     return { cuerpo: vistaRuta(e, r) };
   }
 
+  // Trailers de la sede con tractores: frentes de corte, trailers llenos y movimientos del tractor.
+  if (ruta === '/api/trailers' && metodo === 'GET') {
+    const yo = requiere(u);
+    return { cuerpo: vistaTrailers(e, sedeConsulta(yo, q.get('sede'))) };
+  }
+  if (ruta === '/api/productos' && metodo === 'POST') {
+    const yo = requiere(u, 'jefe_sede', 'admin');
+    const sede = yo.sede_id ?? (b.sede_id as string | undefined) ?? null;
+    if (!sede) throw new Http(400, 'Indique la sede.');
+    const codigo = String(b.codigo ?? '')
+      .trim()
+      .toUpperCase();
+    const nombreP = String(b.nombre ?? '').trim();
+    const rendimiento = Number(b.rendimiento);
+    const tallos = Number(b.tallos_trailer);
+    if (!codigo || !nombreP) throw new Http(400, 'Escriba el código y el nombre del producto.');
+    if (!(rendimiento > 0) || !(tallos > 0))
+      throw new Http(400, 'El rendimiento y los tallos deben ser mayores que cero.');
+    const x = e.productos.find((p) => p.sede_id === sede && p.codigo === codigo);
+    if (x) Object.assign(x, { nombre: nombreP, rendimiento, tallos_trailer: tallos });
+    else e.productos.push({ sede_id: sede, codigo, nombre: nombreP, rendimiento, tallos_trailer: tallos });
+    return { cuerpo: { ok: true } };
+  }
+  if (ruta === '/api/frentes' && metodo === 'POST') {
+    const yo = requiere(u, 'lider_corte', 'jefe_sede', 'admin');
+    const sede = yo.sede_id ?? (b.sede_id as string | undefined) ?? null;
+    if (!sede) throw new Http(400, 'Indique la sede.');
+    const bloque = Number(b.bloque_id);
+    if (!e.puntos.some((p) => p.id === bloque && p.sede_id === sede && p.tipo === 'bloque' && p.activo))
+      throw new Http(400, 'El bloque no es de la sede.');
+    if (!e.productos.some((p) => p.sede_id === sede && p.codigo === b.producto))
+      throw new Http(400, 'Elija un producto configurado.');
+    const cortadores = Number(b.cortadores);
+    if (!Number.isInteger(cortadores) || cortadores < 1 || cortadores > 300)
+      throw new Http(400, 'Indique cuántos cortadores hay (1 a 300).');
+    // El jefe puede registrar el frente de otro líder (por ejemplo, el plan antes de empezar).
+    const lider = typeof b.lider_id === 'number' && yo.rol !== 'lider_corte' ? b.lider_id : yo.id;
+    const cuando = iso(ahora());
+    // Un líder corta en un solo bloque a la vez: al pasarse, se cierra el anterior. El jefe puede
+    // registrar varios cortes a su nombre (uno por bloque) mientras los líderes no los reportan.
+    for (const f of e.frentes)
+      if (
+        f.sede_id === sede &&
+        !f.hasta &&
+        (yo.rol === 'lider_corte' ? f.lider_id === lider : f.lider_id === lider && f.bloque_id === bloque)
+      )
+        f.hasta = cuando;
+    e.frentes.push({
+      id: idServidor(e),
+      sede_id: sede,
+      lider_id: lider,
+      bloque_id: bloque,
+      producto: String(b.producto),
+      cortadores,
+      desde: cuando,
+      hasta: null,
+    });
+    return { cuerpo: vistaTrailers(e, sede) };
+  }
+  if (ruta === '/api/frentes/fin' && metodo === 'POST') {
+    const yo = requiere(u, 'lider_corte', 'jefe_sede', 'admin');
+    const abierto =
+      typeof b.frente_id === 'string' && yo.rol !== 'lider_corte'
+        ? e.frentes.find((f) => f.id === b.frente_id && !f.hasta && (!yo.sede_id || f.sede_id === yo.sede_id))
+        : e.frentes.find((f) => f.lider_id === yo.id && !f.hasta);
+    if (!abierto) throw new Http(400, 'No hay un corte activo.');
+    abierto.hasta = iso(ahora());
+    return { cuerpo: vistaTrailers(e, abierto.sede_id) };
+  }
+  if (ruta === '/api/trailers/llenos' && metodo === 'POST') {
+    const yo = requiere(u, 'lider_corte', 'jefe_sede', 'admin');
+    const bloque = Number(b.bloque_id);
+    const p = e.puntos.find((x) => x.id === bloque && x.tipo === 'bloque');
+    if (!p || (yo.sede_id && p.sede_id !== yo.sede_id)) throw new Http(400, 'El bloque no es de la sede.');
+    const cantidad = Number(b.cantidad ?? 1);
+    if (!Number.isInteger(cantidad) || cantidad < 1) throw new Http(400, 'Cantidad inválida.');
+    const vacios = e.trailers.filter((x) => x.punto_id === bloque && x.carga === 'vacio');
+    if (vacios.length < cantidad)
+      throw new Http(
+        400,
+        vacios.length
+          ? `En el bloque solo hay ${vacios.length} vacíos.`
+          : 'No hay trailers vacíos en el bloque.',
+      );
+    const frente = e.frentes.find((f) => f.bloque_id === bloque && !f.hasta);
+    const cuando = iso(ahora());
+    for (const x of vacios.slice(0, cantidad))
+      Object.assign(x, {
+        carga: 'lleno',
+        lleno_en: cuando,
+        origen_id: bloque,
+        producto: frente?.producto ?? null,
+      });
+    return { cuerpo: vistaTrailers(e, p.sede_id) };
+  }
+  if (ruta === '/api/trailers/plan' && metodo === 'POST') {
+    const yo = requiere(u, 'transportador', 'jefe_sede', 'admin');
+    const tr = yo.rol === 'transportador' ? yo.id : Number(b.transportador_id);
+    const persona = e.usuarios.find((x) => x.id === tr && x.rol === 'transportador' && x.activo);
+    if (!persona || (yo.sede_id && persona.sede_id !== yo.sede_id))
+      throw new Http(400, 'Tractorista inválido.');
+    const sede = persona.sede_id!;
+    e.planes = e.planes.filter((x) => x.transportador_id !== tr);
+    const paradas = Array.isArray(b.paradas) ? (b.paradas as PlanE['paradas']) : [];
+    if (paradas.length)
+      e.planes.push({
+        sede_id: sede,
+        transportador_id: tr,
+        cargar: Number(b.cargar) || 0,
+        paradas: paradas.map((x) => ({
+          bloque_id: Number(x.bloque_id),
+          dejar: Number(x.dejar) || 0,
+          recoger: Number(x.recoger) || 0,
+        })),
+        creado_en: iso(ahora()),
+        creado_por: yo.id,
+      });
+    return { cuerpo: vistaTrailers(e, sede) };
+  }
+  if (ruta === '/api/trailers/movimiento' && metodo === 'POST') {
+    const yo = requiere(u, 'transportador', 'jefe_sede', 'admin');
+    const tr = yo.rol === 'transportador' ? yo.id : Number(b.transportador_id);
+    const persona = e.usuarios.find((x) => x.id === tr && x.rol === 'transportador' && x.activo);
+    if (!persona || (yo.sede_id && persona.sede_id !== yo.sede_id))
+      throw new Http(400, 'Tractorista inválido.');
+    const sede = persona.sede_id!;
+    const pos = e.puntos.find((x) => x.sede_id === sede && x.tipo === 'poscosecha' && x.activo);
+    if (!pos) throw new Http(400, 'La sede no tiene poscosecha.');
+    const abordo = e.trailers.filter((x) => x.transportador_id === tr);
+    const cantidad = Number(b.cantidad ?? 0);
+    const cuando =
+      typeof b.ocurrido_en === 'string' ? iso(Math.min(t(b.ocurrido_en), ahora())) : iso(ahora());
+    const capacidad = parametrosDe(sede).capacidad_tractor ?? CAPACIDAD_TRACTOR;
+    const exigirCantidad = () => {
+      if (!Number.isInteger(cantidad) || cantidad < 1) throw new Http(400, 'Indique cuántos trailers.');
+    };
+    const bloque = () => {
+      const id = Number(b.bloque_id);
+      if (!e.puntos.some((x) => x.id === id && x.sede_id === sede && x.tipo === 'bloque' && x.activo))
+        throw new Http(400, 'El bloque no es de la sede.');
+      return id;
+    };
+    const nombreB = (id: number) => punto(e, id)?.nombre ?? 'el bloque';
+    switch (b.accion) {
+      case 'enganchar_vacios': {
+        exigirCantidad();
+        if (abordo.length + cantidad > capacidad)
+          throw new Http(400, `El tractor lleva máximo ${capacidad} trailers; ya tiene ${abordo.length}.`);
+        const libres = e.trailers.filter((x) => x.punto_id === pos.id && x.carga === 'vacio');
+        if (libres.length < cantidad) throw new Http(400, `En poscosecha solo hay ${libres.length} vacíos.`);
+        for (const x of libres.slice(0, cantidad)) Object.assign(x, { punto_id: null, transportador_id: tr });
+        break;
+      }
+      case 'dejar_vacios': {
+        exigirCantidad();
+        const id = bloque();
+        const vacios = abordo.filter((x) => x.carga === 'vacio');
+        if (vacios.length < cantidad) throw new Http(400, `Solo lleva ${vacios.length} vacíos.`);
+        for (const x of vacios.slice(0, cantidad)) Object.assign(x, { punto_id: id, transportador_id: null });
+        break;
+      }
+      case 'recoger_llenos': {
+        exigirCantidad();
+        const id = bloque();
+        if (abordo.length + cantidad > capacidad)
+          throw new Http(400, `El tractor lleva máximo ${capacidad} trailers; ya tiene ${abordo.length}.`);
+        // Los que se llenaron primero salen primero. Si el líder no marcó todos, se toman los vacíos que
+        // el tractorista ve llenos y quedan registrados como llenos a esa hora.
+        const llenos = e.trailers
+          .filter((x) => x.punto_id === id && x.carga === 'lleno')
+          .sort((a, z) => t(a.lleno_en ?? cuando) - t(z.lleno_en ?? cuando));
+        const vacios = e.trailers.filter((x) => x.punto_id === id && x.carga === 'vacio');
+        if (llenos.length + vacios.length < cantidad)
+          throw new Http(400, `En ${nombreB(id)} solo hay ${llenos.length + vacios.length} trailers.`);
+        const frente = e.frentes.find((f) => f.bloque_id === id && !f.hasta);
+        const tomar = [...llenos, ...vacios].slice(0, cantidad);
+        for (const x of tomar) {
+          if (x.carga === 'vacio')
+            Object.assign(x, {
+              carga: 'lleno',
+              lleno_en: null,
+              origen_id: id,
+              producto: frente?.producto ?? null,
+            });
+          Object.assign(x, { punto_id: null, transportador_id: tr, recogido_en: cuando });
+        }
+        break;
+      }
+      case 'descargar': {
+        const llenos = abordo.filter((x) => x.carga === 'lleno');
+        if (!llenos.length) throw new Http(400, 'No lleva trailers llenos.');
+        e.entregas.push({
+          id: idServidor(e),
+          sede_id: sede,
+          transportador_id: tr,
+          en: cuando,
+          trailers: llenos.map((x) => ({
+            codigo: x.codigo,
+            bloque_id: x.origen_id,
+            producto: x.producto,
+            lleno_en: x.lleno_en,
+          })),
+        });
+        // Descargados, quedan vacíos en poscosecha (con el agua cambiada) para el siguiente viaje.
+        for (const x of abordo)
+          Object.assign(x, {
+            carga: 'vacio',
+            punto_id: pos.id,
+            transportador_id: null,
+            origen_id: null,
+            producto: null,
+            lleno_en: null,
+            recogido_en: null,
+          });
+        e.planes = e.planes.filter((x) => x.transportador_id !== tr);
+        break;
+      }
+      case 'soltar_vacios': {
+        for (const x of abordo.filter((z) => z.carga === 'vacio'))
+          Object.assign(x, { punto_id: pos.id, transportador_id: null });
+        if (!abordo.some((x) => x.carga === 'lleno'))
+          e.planes = e.planes.filter((x) => x.transportador_id !== tr);
+        break;
+      }
+      default:
+        throw new Http(400, 'Acción desconocida.');
+    }
+    return { cuerpo: vistaTrailers(e, sede) };
+  }
+
   throw new Http(404, 'Función no disponible en la demo.');
+}
+
+const CAPACIDAD_TRACTOR = 8;
+
+function vistaTrailers(e: Estado, sede: string) {
+  const pos = e.puntos.find((x) => x.sede_id === sede && x.tipo === 'poscosecha' && x.activo);
+  const { desde } = ventanaDia(hoyLocal());
+  return {
+    sede_id: sede,
+    poscosecha_id: pos?.id ?? 0,
+    capacidad_tractor: parametrosDe(sede).capacidad_tractor ?? CAPACIDAD_TRACTOR,
+    costo_trailer_cop: parametrosDe(sede).costo_trailer_cop ?? null,
+    productos: e.productos.filter((p) => p.sede_id === sede).map(({ sede_id: _, ...p }) => p),
+    trailers: e.trailers.filter((x) => x.sede_id === sede).map(({ sede_id: _, origen_id: __, ...x }) => x),
+    frentes: e.frentes
+      .filter((f) => f.sede_id === sede && (!f.hasta || t(f.hasta) >= desde))
+      .map(({ sede_id: _, ...f }) => ({ ...f, lider: nombre(e, f.lider_id) })),
+    entregas: e.entregas
+      .filter((x) => x.sede_id === sede && t(x.en) >= desde)
+      .map(({ sede_id: _, ...x }) => x),
+    planes: e.planes
+      .filter((x) => x.sede_id === sede)
+      .map(({ sede_id: _, ...x }) => ({ ...x, transportador: nombre(e, x.transportador_id) })),
+  };
 }
 
 /** Atiende una petición a /api/* como lo haría el servidor. */
