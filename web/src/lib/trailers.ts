@@ -131,7 +131,10 @@ export function resumenBloques(est: EstadoTrailers, ahora = Date.now()): Resumen
 export interface Tiempos {
   /** Metros por minuto del tractor en promedio (12 km/h = 200 m/min, supuesto hasta medir). */
   metrosPorMinuto: number;
-  /** Minutos de la maniobra completa de enganche o desenganche en cada parada (la operación da 5 min como máximo). */
+  /**
+   * Minutos de enganche y desenganche de todo el viaje, sumadas todas las paradas (la operación da 5 min
+   * como máximo para los 8 trailers, aunque visite dos o tres bloques).
+   */
   maniobraMin: number;
   /** Horizonte en minutos para el que se dejan vacíos en un bloque. */
   horizonteMin: number;
@@ -252,8 +255,7 @@ export function sugerirViaje(
     paradas.slice(1).reduce((m, p, i) => m + opciones.distancia(paradas[i]!.bloque_id, p.bloque_id), 0) +
     opciones.distancia(paradas[paradas.length - 1]!.bloque_id, pos);
   const minutosViaje = Math.round(
-    recorrido / tp.metrosPorMinuto +
-      paradas.reduce((m, p) => m + (p.dejar ? tp.maniobraMin : 0) + (p.recoger ? tp.maniobraMin : 0), 0),
+    recorrido / tp.metrosPorMinuto + (paradas.some((p) => p.dejar || p.recoger) ? tp.maniobraMin : 0),
   );
   const r0 = primero.r;
   const motivo =
