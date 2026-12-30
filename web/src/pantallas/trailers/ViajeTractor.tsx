@@ -51,6 +51,8 @@ export function ViajeTractor(props: { sesion: Sesion; maestros: Maestros }) {
   const ahora = useReloj(30_000);
   const [enviando, setEnviando] = useState(false);
   const [ajustar, setAjustar] = useState<Paso | null>(null);
+  // Con viaje y mapa, el tractorista ve el mapa a pantalla completa; "resumen" muestra la lista clásica.
+  const [resumen, setResumen] = useState(false);
   const plan = estado?.planes.find((p) => p.transportador_id === yo) ?? null;
   // Avance del plan en este teléfono (el servidor guarda los movimientos; aquí solo el paso en que va).
   const clave = plan ? `viaje:${yo}:${plan.creado_en}` : null;
@@ -170,6 +172,78 @@ export function ViajeTractor(props: { sesion: Sesion; maestros: Maestros }) {
         </span>
       </button>
     );
+    const lista = (
+      <ol className="paradas">
+        {pasos.map((p, i) => (
+          <li key={i} className={i < hecho ? 'hecho' : i === hecho ? 'actual' : ''}>
+            <b>{rotulo(p)}</b>
+          </li>
+        ))}
+      </ol>
+    );
+    const cancelar = (
+      <button
+        className="enlace peligro"
+        disabled={enviando}
+        onClick={() =>
+          void mandar('/api/trailers/plan', { paradas: [] }, 'Viaje cancelado').then((ok) => ok && avanzar(0))
+        }
+      >
+        Cancelar este viaje
+      </button>
+    );
+    const ajuste = ajustar && (
+      <AjustarPaso
+        titulo={texto[ajustar.accion](ajustar).boton}
+        paso={ajustar}
+        enviando={enviando}
+        alCerrar={() => setAjustar(null)}
+        alConfirmar={(cantidad) => {
+          const p = ajustar;
+          setAjustar(null);
+          void mandar(
+            '/api/trailers/movimiento',
+            { accion: p.accion, bloque_id: p.bloque_id, cantidad, ocurrido_en: new Date().toISOString() },
+            `${texto[p.accion]({ ...p, cantidad }).boton}`,
+          ).then((ok) => ok && avanzar(hecho + 1));
+        }}
+      />
+    );
+
+    if (hayMapa(sede) && !resumen)
+      return (
+        <section aria-label="Mi viaje">
+          <Suspense fallback={<div className="mapa-ruta completo" />}>
+            <MapaRuta
+              sede={sede}
+              paradas={paradasMapa}
+              tramoActual={tramo}
+              enBloque={enBloque}
+              navegar
+              pantalla
+              accion={boton}
+              aviso={error && <div className="aviso error">{error}</div>}
+              detalle={
+                <>
+                  <p className="suave">
+                    Lleva {plural(vaciosAbordo, 'vacío', 'vacíos')} ·{' '}
+                    {plural(llenosAbordo, 'lleno', 'llenos')}
+                  </p>
+                  {lista}
+                  <div className="fila entre">
+                    <button className="enlace" onClick={() => setResumen(true)}>
+                      Salir del mapa
+                    </button>
+                    {cancelar}
+                  </div>
+                </>
+              }
+            />
+          </Suspense>
+          {ajuste}
+        </section>
+      );
+
     return (
       <section className="pila" aria-label="Mi viaje">
         <div className="fila entre">
@@ -181,54 +255,15 @@ export function ViajeTractor(props: { sesion: Sesion; maestros: Maestros }) {
         {error && <div className="aviso error">{error}</div>}
         <article className="tarjeta pila ruta-mia">
           {hayMapa(sede) && (
-            <Suspense fallback={<div className="mapa-ruta" style={{ height: 260 }} />}>
-              <MapaRuta
-                sede={sede}
-                paradas={paradasMapa}
-                tramoActual={tramo}
-                enBloque={enBloque}
-                navegar
-                accion={boton}
-              />
-            </Suspense>
+            <button className="boton secundario" onClick={() => setResumen(false)}>
+              Volver al mapa
+            </button>
           )}
-          <ol className="paradas">
-            {pasos.map((p, i) => (
-              <li key={i} className={i < hecho ? 'hecho' : i === hecho ? 'actual' : ''}>
-                <b>{rotulo(p)}</b>
-              </li>
-            ))}
-          </ol>
+          {lista}
           {boton}
-          <button
-            className="enlace peligro"
-            disabled={enviando}
-            onClick={() =>
-              void mandar('/api/trailers/plan', { paradas: [] }, 'Viaje cancelado').then(
-                (ok) => ok && avanzar(0),
-              )
-            }
-          >
-            Cancelar este viaje
-          </button>
+          {cancelar}
         </article>
-        {ajustar && (
-          <AjustarPaso
-            titulo={texto[ajustar.accion](ajustar).boton}
-            paso={ajustar}
-            enviando={enviando}
-            alCerrar={() => setAjustar(null)}
-            alConfirmar={(cantidad) => {
-              const p = ajustar;
-              setAjustar(null);
-              void mandar(
-                '/api/trailers/movimiento',
-                { accion: p.accion, bloque_id: p.bloque_id, cantidad, ocurrido_en: new Date().toISOString() },
-                `${texto[p.accion]({ ...p, cantidad }).boton}`,
-              ).then((ok) => ok && avanzar(hecho + 1));
-            }}
-          />
-        )}
+        {ajuste}
       </section>
     );
   }
