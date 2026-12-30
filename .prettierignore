@@ -1,0 +1,6 @@
+dist
+node_modules
+db
+datos
+*.md
+web/src/estilos.css
