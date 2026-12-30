@@ -24,6 +24,21 @@ describe('red vial', () => {
   const red = new Red(mapa);
   const lado = metros(g(0, 0), g(1, 0));
 
+  it('prefiere una vía marcada cuando empata, y muestra los metros reales', () => {
+    // De POS al B1 hay dos caminos de cuatro lados: por abajo (pasa por B3) y por arriba (pasa por B2).
+    const accesos = metros(g(0, 0), mapa.puntos.POS!) + metros(g(3, 1), mapa.puntos.B1!);
+    const pasa = (r: Red, p: LonLat) => r.tramo('POS', 'B1').puntos.some((q) => metros(q, p) < 1);
+    for (const [por, sí, no] of [
+      [['B2', 'B1'], g(2, 1), g(3, 0)],
+      [['POS', 'B3'], g(3, 0), g(2, 1)],
+    ] as const) {
+      const r = new Red({ ...mapa, preferencias: [{ por: [...por], factor: 0.8 }] });
+      expect(pasa(r, sí)).toBe(true);
+      expect(pasa(r, no)).toBe(false);
+      expect(r.tramo('POS', 'B1').metros).toBeCloseTo(4 * lado + accesos, 0);
+    }
+  });
+
   it('encuentra el camino más corto por las vías, no en línea recta', () => {
     const t = red.tramo('POS', 'B2');
     // POS → (0,0) → (1,0) → (1,1) → (2,1) → B2: tres lados más los accesos.

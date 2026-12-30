@@ -10,6 +10,13 @@ export interface MapaSede {
   vias: LonLat[][];
   /** Centroides por código de punto: POS para la poscosecha, B12 para el Bloque 12… */
   puntos: Record<string, LonLat>;
+  /**
+   * Vías que conviene usar o evitar aunque no sean las más cortas (más anchas, en mejor estado…). `por`
+   * es la secuencia de puntos que recorre la vía (B28, B26, B59) y `factor` multiplica su largo al
+   * elegir el camino: 0,85 la hace parecer 15 % más corta; 1,5, 50 % más larga. Los metros que se
+   * muestran siguen siendo los reales.
+   */
+  preferencias?: { por: string[]; factor: number }[];
 }
 
 export type Maniobra = 'salida' | 'izquierda' | 'derecha' | 'leve_izquierda' | 'leve_derecha' | 'llegada';
@@ -69,6 +76,8 @@ interface Arista {
   a: number;
   b: number;
   m: number;
+  /** Factor de preferencia de la vía (1 = normal). */
+  f: number;
 }
 
 export interface Enganche {
@@ -95,10 +104,37 @@ export class Red {
         const b = this.nodo(via[i]!);
         if (a === b) continue;
         const m = metros(this.nodos[a]!, this.nodos[b]!);
-        const id = this.aristas.push({ a, b, m }) - 1;
+        const id = this.aristas.push({ a, b, m, f: 1 }) - 1;
         this.ady[a]!.push({ a: b, m, arista: id });
         this.ady[b]!.push({ a, m, arista: id });
       }
+    for (const pref of mapa.preferencias ?? []) this.preferir(pref.por, pref.factor);
+  }
+
+  /** Marca con un factor las aristas del camino más corto que une los puntos dados, en orden. */
+  private preferir(por: string[], factor: number) {
+    if (!(factor > 0)) return;
+    const marcar = new Set<number>();
+    for (let i = 1; i < por.length; i++) {
+      const a = this.mapa.puntos[por[i - 1]!];
+      const b = this.mapa.puntos[por[i]!];
+      if (!a || !b) continue;
+      const o = this.enganchar(a);
+      const d = this.enganchar(b);
+      marcar.add(o.arista).add(d.arista);
+      for (const id of this.camino(o.punto, d.punto).aristas) marcar.add(id);
+    }
+    for (const id of marcar) {
+      const ar = this.aristas[id]!;
+      ar.f = factor;
+      for (const [x, y] of [
+        [ar.a, ar.b],
+        [ar.b, ar.a],
+      ] as const) {
+        const v = this.ady[x]!.find((z) => z.arista === id && z.a === y);
+        if (v) v.m = ar.m * factor;
+      }
+    }
   }
 
   private nodo(p: LonLat): number {
@@ -135,17 +171,18 @@ export class Red {
   }
 
   /** Camino más corto por la red vial entre dos puntos cualesquiera (se enganchan a la vía más cercana). */
-  camino(desde: LonLat, hasta: LonLat): { puntos: LonLat[]; metros: number } {
+  camino(desde: LonLat, hasta: LonLat): { puntos: LonLat[]; metros: number; aristas: number[] } {
     const o = this.enganchar(desde);
     const d = this.enganchar(hasta);
     const ao = this.aristas[o.arista]!;
     const ad = this.aristas[d.arista]!;
     // Mismo tramo de vía: se va derecho por él.
     let directo = Infinity;
-    if (o.arista === d.arista) directo = Math.abs(o.aA - d.aA);
+    if (o.arista === d.arista) directo = Math.abs(o.aA - d.aA) * ao.f;
 
     const dist = new Float64Array(this.nodos.length).fill(Infinity);
     const previo = new Int32Array(this.nodos.length).fill(-1);
+    const porArista = new Int32Array(this.nodos.length).fill(-1);
     const monticulo = new Monticulo();
     const sembrar = (n: number, m: number) => {
       if (m < dist[n]!) {
@@ -153,8 +190,8 @@ export class Red {
         monticulo.meter(n, m);
       }
     };
-    sembrar(ao.a, o.aA);
-    sembrar(ao.b, o.aB);
+    sembrar(ao.a, o.aA * ao.f);
+    sembrar(ao.b, o.aB * ao.f);
     while (monticulo.tam) {
       const [u, du] = monticulo.sacar();
       if (du > dist[u]!) continue;
@@ -163,25 +200,35 @@ export class Red {
         if (nd < dist[v.a]!) {
           dist[v.a] = nd;
           previo[v.a] = u;
+          porArista[v.a] = v.arista;
           monticulo.meter(v.a, nd);
         }
       }
     }
-    const porA = dist[ad.a]! + d.aA;
-    const porB = dist[ad.b]! + d.aB;
+    const porA = dist[ad.a]! + d.aA * ad.f;
+    const porB = dist[ad.b]! + d.aB * ad.f;
     const viaRed = Math.min(porA, porB);
     if (directo <= viaRed) {
       return {
         puntos: [desde, o.punto, d.punto, hasta],
-        metros: o.acceso + directo + d.acceso,
+        metros: o.acceso + Math.abs(o.aA - d.aA) + d.acceso,
+        aristas: [o.arista],
       };
     }
     if (!Number.isFinite(viaRed)) throw new Error('No hay camino por la red vial entre esos puntos.');
     const fin = porA <= porB ? ad.a : ad.b;
     const nodos: LonLat[] = [];
-    for (let n = fin; n !== -1; n = previo[n]!) nodos.push(this.nodos[n]!);
+    const aristas = [o.arista, d.arista];
+    let real = (porA <= porB ? d.aA : d.aB) + d.acceso + o.acceso;
+    for (let n = fin; n !== -1; n = previo[n]!) {
+      nodos.push(this.nodos[n]!);
+      if (porArista[n]! >= 0) {
+        aristas.push(porArista[n]!);
+        real += this.aristas[porArista[n]!]!.m;
+      } else real += n === ao.a ? o.aA : o.aB;
+    }
     nodos.reverse();
-    return { puntos: [desde, o.punto, ...nodos, d.punto, hasta], metros: o.acceso + viaRed + d.acceso };
+    return { puntos: [desde, o.punto, ...nodos, d.punto, hasta], metros: real, aristas };
   }
 
   /** Tramo más corto por la red vial entre dos puntos del mapa por código (B12, POS), en ambos sentidos. */
